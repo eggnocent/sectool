@@ -1,5 +1,5 @@
 // Package cmdinject defines an analyzer that reports os/exec commands built
-// from untrusted input using intraprocedural taint analysis.
+// from untrusted input using taint analysis.
 package cmdinject
 
 import (
@@ -20,7 +20,7 @@ import (
 // derived from untrusted input.
 var Analyzer = &analysis.Analyzer{
 	Name:     "cmdinject",
-	Doc:      "reports command execution built from untrusted input (intraprocedural taint analysis)",
+	Doc:      "reports command execution built from untrusted input (taint analysis)",
 	Requires: []*analysis.Analyzer{buildssa.Analyzer},
 	Run:      run,
 }

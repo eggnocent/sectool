@@ -1,5 +1,5 @@
 // Package sqlinject defines an analyzer that reports SQL queries built from
-// untrusted input using intraprocedural taint analysis.
+// untrusted input using taint analysis.
 package sqlinject
 
 import (
@@ -19,7 +19,7 @@ import (
 // untrusted input.
 var Analyzer = &analysis.Analyzer{
 	Name:     "sqlinject",
-	Doc:      "reports SQL queries built from untrusted input (intraprocedural taint analysis)",
+	Doc:      "reports SQL queries built from untrusted input (taint analysis)",
 	Requires: []*analysis.Analyzer{buildssa.Analyzer},
 	Run:      run,
 }

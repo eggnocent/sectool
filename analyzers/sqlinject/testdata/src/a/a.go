@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 func direct(r *http.Request, db *sql.DB) {
@@ -60,6 +62,11 @@ func (s store) lookup(r *http.Request) {
 
 func (s store) find(query string) {
 	s.db.Query(query) // want `SQL query is built from untrusted input`
+}
+
+func ginHandler(c *gin.Context, db *sql.DB) {
+	db.Query("SELECT * FROM users WHERE name = '" + c.Query("name") + "'") // want `SQL query is built from untrusted input`
+	db.Query("SELECT * FROM users WHERE id = " + c.Param("id"))            // want `SQL query is built from untrusted input`
 }
 
 func suppressed(r *http.Request, db *sql.DB) {

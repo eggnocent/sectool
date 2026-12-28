@@ -17,7 +17,7 @@ import (
 // Analyzer reports net/http requests to URLs built from untrusted input.
 var Analyzer = &analysis.Analyzer{
 	Name:     "ssrf",
-	Doc:      "reports outbound HTTP requests whose URL is built from untrusted input (intraprocedural taint analysis)",
+	Doc:      "reports outbound HTTP requests whose URL is built from untrusted input (taint analysis)",
 	Requires: []*analysis.Analyzer{buildssa.Analyzer},
 	Run:      run,
 }

@@ -18,7 +18,7 @@ a `go vet` tool.
 | `httpservertimeout` | `http.Server` literals with no read timeout, and direct `http.ListenAndServe` / `ListenAndServeTLS` / `Serve` calls | CWE-400 |
 | `sqlinject` | `database/sql` queries built from untrusted input (SSA taint analysis) | CWE-89 |
 | `cmdinject` | `os/exec` calls with an untrusted executable, or untrusted arguments to a shell interpreter | CWE-78 |
-| `pathtraversal` | `os` file operations and `http.ServeFile` with a path built from untrusted input | CWE-22 |
+| `pathtraversal` | `os`/`io/ioutil` file operations, `http.ServeFile`/`ServeFileFS`, `zip.OpenReader`, and archive extraction (Zip Slip) paths built from untrusted input | CWE-22 |
 | `ssrf` | `net/http` requests (`Get`, `NewRequest`, `http.Client.Get`, ...) to a URL built from untrusted input | CWE-918 |
 
 All diagnostics include the relevant CWE identifier. Rules only report when the
@@ -30,11 +30,22 @@ are assumed safe to keep false positives low.
 `sqlinject`, `cmdinject`, `pathtraversal`, and `ssrf` use a small taint
 analysis over Go SSA (see `internal/taint`). Untrusted sources are incoming
 `*http.Request` objects and their data (fields such as `URL`, `Header`,
-`Body`, and methods such as `FormValue`, `PostFormValue`, `PathValue`,
-`Cookie`, `Header.Get`, `URL.Query`). Taint flows through string operations,
-formatting (`fmt.Sprintf`), builders (`strings.Builder`, `bytes.Buffer`), path
-joining, `io.ReadAll`, `net/url.Parse`, common conversions, and tainted
-receivers that produce strings, requests, or `url.Values`.
+`Body`, `MultipartForm`, and methods such as `FormValue`, `PostFormValue`,
+`FormFile`, `PathValue`, `Cookie`, `Header.Get`, `URL.Query`), plus request
+accessors on popular Go web frameworks:
+
+- Gin (`*gin.Context`): `Query`, `Param`, `GetHeader`, `FormFile`, `GetRawData`, ...
+- Echo (`echo.Context`): `QueryParam`, `Param`, `FormValue`, `Request`, ...
+- Fiber (`*fiber.Ctx`): `Query`, `Params`, `Body`, `Get`, ...
+- Chi: `chi.URLParam`, `chi.URLParamFromCtx`
+
+Taint flows through string operations, formatting (`fmt.Sprintf`), builders
+(`strings.Builder`, `bytes.Buffer`), path joining, `io.ReadAll`,
+`net/url.Parse`, common conversions, and tainted receivers that produce
+strings, requests, or `url.Values`. Archive readers (`archive/zip`,
+`archive/tar`, `compress/gzip`) and byte/string readers propagate taint, so
+entry names from an attacker-supplied archive reach filesystem sinks (Zip
+Slip).
 
 Taint propagates within a function and across static calls to functions in the
 same package (call arguments flow into callee parameters, including method
@@ -176,16 +187,21 @@ with pinned repositories and a reproduction script.
       evaluation](evaluation/README.md): 67 findings → 4, precision 6.0% → 100%)
 - [x] GitHub Action (`action.yml`) and pre-commit hook
       (`.pre-commit-hooks.yaml`)
+- [x] Framework request sources (Gin, Echo, Fiber, Chi) and archive extraction
+      taint for Zip Slip (CWE-22)
 
 ## Limitations
 
 - Interprocedural taint propagation is limited to static calls within the same
   package. It does not model interface dispatch, closures escaping across
   function boundaries, or taint flowing out through helper return values.
-- Taint sources are limited to `net/http` request data; CLI arguments,
-  environment variables, and third-party web frameworks are not modeled.
-- Rules look at standard library APIs only; third-party framework wrappers are
-  not matched unless they call through to the standard library.
+- Taint sources are limited to `net/http` request data and the Gin, Echo,
+  Fiber, and Chi accessors listed above; CLI arguments, environment variables,
+  other frameworks, and struct-binding APIs (`ShouldBind`, `Bind`,
+  `QueryParser`) are not modeled.
+- Sinks are standard library APIs only; framework accessors are modeled as
+  sources, but framework-specific sinks and wrappers are not matched unless
+  they call through to the standard library.
 - There is no sanitizer model: calls outside the propagator list (including
   functions such as `html.EscapeString`) are treated as clearing taint, which
   can cause false negatives. Conversions to non-string types (e.g.

@@ -96,6 +96,14 @@ Unit-test fixtures were updated to cover both sides of the new model: a helper
 called with untrusted request data is reported, while an unreferenced helper
 taking a string parameter is not.
 
+### Re-run after framework sources and archive sinks
+
+After adding Gin/Echo/Fiber/Chi request sources and archive extraction
+tracking (`archive/zip`, `archive/tar`), the same pinned repositories were
+scanned again with `-test=false ./...`. The result was unchanged: 4 findings,
+all 4 TP for the Gin timeout rule, with no new findings in the other six
+repositories.
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the

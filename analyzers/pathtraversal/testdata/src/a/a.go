@@ -1,9 +1,22 @@
 package a
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"io"
+	"io/fs"
+	"io/ioutil"
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/gin-gonic/gin"
+	"github.com/go-chi/chi/v5"
+	"github.com/gofiber/fiber/v2"
+	"github.com/labstack/echo/v4"
 )
 
 func direct(r *http.Request) {
@@ -31,6 +44,107 @@ func unusedPath(path string) {
 
 func serveFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, r.URL.Path) // want `ServeFile path is built from untrusted input`
+}
+
+func serveFileFS(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
+	http.ServeFileFS(w, r, fsys, r.URL.Path) // want `ServeFileFS path is built from untrusted input`
+}
+
+func ginHandler(c *gin.Context) {
+	os.Open(c.Query("file"))                        // want `os.Open path is built from untrusted input`
+	os.Open(c.Param("file"))                        // want `os.Open path is built from untrusted input`
+	os.WriteFile(c.GetHeader("X-File"), nil, 0o600) // want `os.WriteFile path is built from untrusted input`
+	os.Open(c.Request.URL.Path)                     // want `os.Open path is built from untrusted input`
+
+	// Sanitising still stops the flow.
+	os.Open(filepath.Base(c.Param("file")))
+}
+
+func echoHandler(c echo.Context) {
+	os.Open(c.QueryParam("file")) // want `os.Open path is built from untrusted input`
+	os.Open(c.Param("file"))      // want `os.Open path is built from untrusted input`
+	os.Open(c.Request().URL.Path) // want `os.Open path is built from untrusted input`
+}
+
+func fiberHandler(c *fiber.Ctx) {
+	os.Open(c.Query("file"))  // want `os.Open path is built from untrusted input`
+	os.Open(c.Params("file")) // want `os.Open path is built from untrusted input`
+	os.Open(string(c.Body())) // want `os.Open path is built from untrusted input`
+	os.Open(c.Get("X-File"))  // want `os.Open path is built from untrusted input`
+}
+
+func chiHandler(r *http.Request) {
+	os.Open(chi.URLParam(r, "file")) // want `os.Open path is built from untrusted input`
+}
+
+func zipUpload(r *http.Request, dest string) {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return
+	}
+	for _, f := range zr.File {
+		os.Create(filepath.Join(dest, f.Name)) // want `os.Create path is built from untrusted input`
+	}
+}
+
+func tarUpload(r *http.Request, dest string) {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return
+	}
+	tr := tar.NewReader(bytes.NewBuffer(data))
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return
+		}
+		os.Create(filepath.Join(dest, hdr.Name)) // want `os.Create path is built from untrusted input`
+		info := hdr.FileInfo()
+		os.Create(filepath.Join(dest, info.Name())) // want `os.Create path is built from untrusted input`
+	}
+}
+
+func gzipTarUpload(r *http.Request, dest string) {
+	gz, err := gzip.NewReader(bufio.NewReader(r.Body))
+	if err != nil {
+		return
+	}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return
+		}
+		os.Create(filepath.Join(dest, hdr.Name)) // want `os.Create path is built from untrusted input`
+	}
+}
+
+func upload(r *http.Request) {
+	_, fh, err := r.FormFile("file")
+	if err != nil {
+		return
+	}
+	os.Open(fh.Filename) // want `os.Open path is built from untrusted input`
+}
+
+func archivePath(r *http.Request) {
+	zip.OpenReader(r.FormValue("archive")) // want `zip.OpenReader path is built from untrusted input`
+	ioutil.ReadFile(r.FormValue("file"))   // want `ioutil.ReadFile path is built from untrusted input`
+}
+
+func safeArchive() {
+	zr, err := zip.OpenReader("/var/lib/app/upload.zip")
+	if err != nil {
+		return
+	}
+	for _, f := range zr.File {
+		// Constant archive path and filepath.Base stop the taint.
+		os.Create(filepath.Join("/srv/data", filepath.Base(f.Name)))
+	}
 }
 
 func safe(r *http.Request) {

@@ -1,12 +1,13 @@
 // Package taint implements a small taint analysis over Go SSA.
 //
 // Untrusted sources are HTTP request data (request fields and accessor methods
-// such as FormValue, PostFormValue, Header.Get, URL.Query, PathValue, Cookie)
-// and explicit propagators (fmt.Sprintf, strings.Join, io.ReadAll, ...).
-// Function parameters are not assumed untrusted by default; taint flows into
-// them from call sites within the same package via static calls, which keeps
-// library and CLI functions that merely accept a path or query argument from
-// being flagged unless a caller passes untrusted data.
+// such as FormValue, PostFormValue, Header.Get, URL.Query, PathValue, Cookie),
+// request accessors on popular Go web frameworks (Gin, Echo, Fiber, Chi), and
+// explicit propagators (fmt.Sprintf, strings.Join, io.ReadAll, ...). Function
+// parameters are not assumed untrusted by default; taint flows into them from
+// call sites within the same package via static calls, which keeps library and
+// CLI functions that merely accept a path or query argument from being flagged
+// unless a caller passes untrusted data.
 //
 // Taint propagation is intraprocedural plus intra-package through static calls.
 // It does not cross package boundaries, does not resolve interface dispatch,
@@ -335,11 +336,14 @@ func fieldName(t types.Type, idx int) string {
 }
 
 func isSourceField(t types.Type, field string) bool {
-	if analysisutil.IsNamed(t, "net/http", "Request") {
+	switch {
+	case analysisutil.IsNamed(t, "net/http", "Request"):
 		switch field {
-		case "Body", "RequestURI", "Form", "PostForm", "URL", "Host", "Header", "Trailer":
+		case "Body", "RequestURI", "Form", "PostForm", "MultipartForm", "URL", "Host", "Header", "Trailer":
 			return true
 		}
+	case analysisutil.IsNamed(t, "github.com/gin-gonic/gin", "Context"):
+		return field == "Request"
 	}
 	return false
 }
@@ -359,6 +363,87 @@ func receiverNamed(fn *types.Func) string {
 	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
 }
 
+type frameworkSource struct {
+	recv    string
+	methods map[string]bool
+}
+
+var fiberSource = frameworkSource{
+	recv: "Ctx",
+	methods: map[string]bool{
+		"AllParams":     true,
+		"BaseURL":       true,
+		"Body":          true,
+		"BodyRaw":       true,
+		"Cookie":        true,
+		"Cookies":       true,
+		"FormFile":      true,
+		"FormValue":     true,
+		"FormValues":    true,
+		"Get":           true,
+		"GetReqHeaders": true,
+		"Hostname":      true,
+		"OriginalURL":   true,
+		"Params":        true,
+		"Path":          true,
+		"Protocol":      true,
+		"Queries":       true,
+		"Query":         true,
+	},
+}
+
+var frameworkSources = map[string]frameworkSource{
+	"github.com/gin-gonic/gin": {
+		recv: "Context",
+		methods: map[string]bool{
+			"ClientIP":        true,
+			"Cookie":          true,
+			"DefaultPostForm": true,
+			"DefaultQuery":    true,
+			"FormFile":        true,
+			"GetHeader":       true,
+			"GetRawData":      true,
+			"MultipartForm":   true,
+			"Param":           true,
+			"PostForm":        true,
+			"PostFormArray":   true,
+			"PostFormMap":     true,
+			"Query":           true,
+			"QueryArray":      true,
+			"QueryMap":        true,
+		},
+	},
+	"github.com/labstack/echo/v4": {
+		recv: "Context",
+		methods: map[string]bool{
+			"Cookie":        true,
+			"FormFile":      true,
+			"FormParams":    true,
+			"FormValue":     true,
+			"MultipartForm": true,
+			"Param":         true,
+			"ParamValues":   true,
+			"QueryParam":    true,
+			"QueryParams":   true,
+			"QueryString":   true,
+			"Request":       true,
+		},
+	},
+	"github.com/gofiber/fiber/v2": fiberSource,
+	"github.com/gofiber/fiber/v3": fiberSource,
+}
+
+var packageSources = map[string]map[string]bool{
+	"github.com/go-chi/chi/v5": {
+		"URLParam":        true,
+		"URLParamFromCtx": true,
+	},
+	"github.com/go-chi/chi": {
+		"URLParam":        true,
+		"URLParamFromCtx": true,
+	},
+}
+
 func isSourceCall(fn *types.Func) bool {
 	if fn == nil || fn.Pkg() == nil {
 		return false
@@ -366,12 +451,16 @@ func isSourceCall(fn *types.Func) bool {
 	pkg := fn.Pkg().Path()
 	name := fn.Name()
 	recv := receiverNamed(fn)
-	switch {
-	case pkg == "net/http" && recv == "net/http.Request" &&
-		(name == "FormValue" || name == "PostFormValue" || name == "PathValue" || name == "Cookie"):
-		return true
+	if pkg == "net/http" && recv == "net/http.Request" {
+		switch name {
+		case "FormValue", "PostFormValue", "PathValue", "Cookie", "FormFile", "MultipartReader":
+			return true
+		}
 	}
-	return false
+	if src, ok := frameworkSources[pkg]; ok && recv == pkg+"."+src.recv {
+		return src.methods[name]
+	}
+	return recv == "" && packageSources[pkg][name]
 }
 
 func resultCarriesTaint(fn *types.Func) bool {
@@ -387,7 +476,9 @@ func resultCarriesTaint(fn *types.Func) bool {
 		return true
 	}
 	return analysisutil.IsNamed(t, "net/http", "Request") ||
-		analysisutil.IsNamed(t, "net/url", "Values")
+		analysisutil.IsNamed(t, "net/url", "Values") ||
+		analysisutil.IsNamed(t, "io/fs", "FileInfo") ||
+		analysisutil.IsNamed(t, "archive/tar", "Header")
 }
 
 func isBuilder(t types.Type) bool {
@@ -427,4 +518,15 @@ var propagators = map[string]bool{
 	"io/ioutil.ReadAll":       true,
 	"net/url.Parse":           true,
 	"net/url.ParseRequestURI": true,
+	"bytes.NewReader":         true,
+	"bytes.NewBuffer":         true,
+	"bytes.NewBufferString":   true,
+	"strings.NewReader":       true,
+	"bufio.NewReader":         true,
+	"bufio.NewReaderSize":     true,
+	"archive/zip.NewReader":   true,
+	"archive/zip.OpenReader":  true,
+	"archive/tar.NewReader":   true,
+	"compress/gzip.NewReader": true,
+	"compress/zlib.NewReader": true,
 }

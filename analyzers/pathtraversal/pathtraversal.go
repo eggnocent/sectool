@@ -1,5 +1,5 @@
-// Package pathtraversal defines an analyzer that reports filesystem operations
-// whose path is derived from untrusted input.
+// Package pathtraversal defines an analyzer that reports filesystem and
+// archive extraction operations whose path is derived from untrusted input.
 package pathtraversal
 
 import (
@@ -14,10 +14,11 @@ import (
 	"github.com/eggnocent/sectool/internal/taint"
 )
 
-// Analyzer reports os and net/http file operations that use a tainted path.
+// Analyzer reports os, archive, and net/http file operations that use a
+// tainted path.
 var Analyzer = &analysis.Analyzer{
 	Name:     "pathtraversal",
-	Doc:      "reports filesystem operations whose path is built from untrusted input (intraprocedural taint analysis)",
+	Doc:      "reports filesystem and archive operations whose path is built from untrusted input (taint analysis)",
 	Requires: []*analysis.Analyzer{buildssa.Analyzer},
 	Run:      run,
 }
@@ -47,6 +48,16 @@ var osPathArg = map[string]int{
 	"Truncate":   0,
 }
 
+// ioutilPathArg records the argument index of the path parameter for the
+// deprecated io/ioutil helpers still common in older Go code.
+var ioutilPathArg = map[string]int{
+	"ReadFile":  0,
+	"WriteFile": 0,
+	"ReadDir":   0,
+	"TempFile":  0,
+	"TempDir":   0,
+}
+
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
@@ -62,11 +73,26 @@ func run(pass *analysis.Pass) (any, error) {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "os.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
-		case "net/http":
-			if fn.Name() != "ServeFile" && fn.Name() != "ServeFileFS" {
+		case "io/ioutil":
+			idx, ok := ioutilPathArg[fn.Name()]
+			if !ok || idx >= len(args) || !tainted[args[idx]] {
 				return
 			}
-			if len(args) < 3 || !tainted[args[2]] {
+			rep.Reportf(pos, "CWE-22", "ioutil.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
+		case "archive/zip":
+			if fn.Name() != "OpenReader" || len(args) == 0 || !tainted[args[0]] {
+				return
+			}
+			rep.Reportf(pos, "CWE-22", "zip.OpenReader path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory")
+		case "net/http":
+			idx := -1
+			switch fn.Name() {
+			case "ServeFile":
+				idx = 2
+			case "ServeFileFS":
+				idx = 3
+			}
+			if idx < 0 || idx >= len(args) || !tainted[args[idx]] {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "http.%s path is built from untrusted input; validate or sanitize the path", fn.Name())
