@@ -76,7 +76,7 @@ golden files via `analysistest.RunWithSuggestedFixes`.
 ## Install and usage
 
 ```bash
-go install sectool/cmd/sectool@latest   # once the module is published
+go install github.com/eggnocent/sectool/cmd/sectool@latest
 # or from a checkout:
 go build -o sectool ./cmd/sectool
 

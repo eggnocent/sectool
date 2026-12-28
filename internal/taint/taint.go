@@ -23,7 +23,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
-	"sectool/internal/analysisutil"
+	"github.com/eggnocent/sectool/internal/analysisutil"
 )
 
 // Callback is invoked for every resolved call in a function body. tainted

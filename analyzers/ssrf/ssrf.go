@@ -10,8 +10,8 @@ import (
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
-	"sectool/internal/analysisutil"
-	"sectool/internal/taint"
+	"github.com/eggnocent/sectool/internal/analysisutil"
+	"github.com/eggnocent/sectool/internal/taint"
 )
 
 // Analyzer reports net/http requests to URLs built from untrusted input.

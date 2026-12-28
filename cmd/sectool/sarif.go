@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 
-	"sectool/internal/sarif"
+	"github.com/eggnocent/sectool/internal/sarif"
 )
 
 // runSarif implements the "sectool sarif" subcommand. It runs the analysis

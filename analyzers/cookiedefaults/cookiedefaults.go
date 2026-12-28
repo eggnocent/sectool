@@ -12,7 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
-	"sectool/internal/analysisutil"
+	"github.com/eggnocent/sectool/internal/analysisutil"
 )
 
 // Analyzer checks http.SetCookie calls for missing Secure, HttpOnly, and

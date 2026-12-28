@@ -10,8 +10,8 @@ to drive concrete improvements to the taint engine.
 ## Repositories
 
 All repositories are pinned to a release tag and a commit. The `before` column
-is commit `769d932` of `sectool`; `after` is the taint-model revision in the
-commit that added this directory.
+is commit `769d932` of `sectool`; `after` is commit `a097b11`, the taint-model
+revision that added this directory.
 
 | Repository | Ref | Commit | Go |
 | --- | --- | --- | --- |

@@ -7,14 +7,14 @@ import (
 
 	"golang.org/x/tools/go/analysis/multichecker"
 
-	"sectool/analyzers/cmdinject"
-	"sectool/analyzers/cookiedefaults"
-	"sectool/analyzers/httpservertimeout"
-	"sectool/analyzers/pathtraversal"
-	"sectool/analyzers/sqlinject"
-	"sectool/analyzers/ssrf"
-	"sectool/analyzers/tlsconfig"
-	"sectool/analyzers/weakcrypto"
+	"github.com/eggnocent/sectool/analyzers/cmdinject"
+	"github.com/eggnocent/sectool/analyzers/cookiedefaults"
+	"github.com/eggnocent/sectool/analyzers/httpservertimeout"
+	"github.com/eggnocent/sectool/analyzers/pathtraversal"
+	"github.com/eggnocent/sectool/analyzers/sqlinject"
+	"github.com/eggnocent/sectool/analyzers/ssrf"
+	"github.com/eggnocent/sectool/analyzers/tlsconfig"
+	"github.com/eggnocent/sectool/analyzers/weakcrypto"
 )
 
 func main() {

@@ -1,4 +1,4 @@
-module sectool
+module github.com/eggnocent/sectool
 
 go 1.24.0
 
