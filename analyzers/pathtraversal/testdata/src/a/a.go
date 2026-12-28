@@ -19,6 +19,16 @@ func param(path string) {
 	os.Open(path) // want `os.Open path is built from untrusted input`
 }
 
+func paramCaller(r *http.Request) {
+	param(r.FormValue("path"))
+}
+
+// Parameters are not untrusted unless a caller in the same package passes
+// tainted data.
+func unusedPath(path string) {
+	os.Open(path)
+}
+
 func serveFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, r.URL.Path) // want `ServeFile path is built from untrusted input`
 }

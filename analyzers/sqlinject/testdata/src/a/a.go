@@ -42,6 +42,26 @@ func helper(db *sql.DB, query string) {
 	db.Query(query) // want `SQL query is built from untrusted input`
 }
 
+func caller(r *http.Request, db *sql.DB) {
+	helper(db, "SELECT * FROM users WHERE name = '"+r.FormValue("name")+"'")
+}
+
+// Parameters are not untrusted unless a caller in the same package passes
+// tainted data; this keeps library and CLI helper functions quiet.
+func unusedHelper(db *sql.DB, query string) {
+	db.Query(query)
+}
+
+type store struct{ db *sql.DB }
+
+func (s store) lookup(r *http.Request) {
+	s.find("SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'")
+}
+
+func (s store) find(query string) {
+	s.db.Query(query) // want `SQL query is built from untrusted input`
+}
+
 func suppressed(r *http.Request, db *sql.DB) {
 	name := r.FormValue("name")
 

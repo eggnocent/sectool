@@ -17,6 +17,16 @@ func helper(cmd string) {
 	exec.Command(cmd) // want `command executable is derived from untrusted input`
 }
 
+func caller(r *http.Request) {
+	helper(r.FormValue("cmd"))
+}
+
+// Parameters are not untrusted unless a caller in the same package passes
+// tainted data.
+func unusedHelper(cmd string) {
+	exec.Command(cmd)
+}
+
 func safe(r *http.Request) {
 	name := r.FormValue("name")
 	// Passing untrusted arguments to a fixed, non-shell program is not command injection.

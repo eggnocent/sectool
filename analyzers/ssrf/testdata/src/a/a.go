@@ -28,6 +28,16 @@ func helper(target string) {
 	http.Get(target) // want `http.Get URL is built from untrusted input`
 }
 
+func caller(r *http.Request) {
+	helper(r.FormValue("target"))
+}
+
+// Parameters are not untrusted unless a caller in the same package passes
+// tainted data.
+func unusedHelper(target string) {
+	http.Get(target)
+}
+
 func safe(r *http.Request) {
 	// Static URLs are fine.
 	http.Get("https://api.example.com/health")

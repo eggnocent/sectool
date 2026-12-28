@@ -1,0 +1,4 @@
+gin/gin.go:402:8: http.ListenAndServe uses http.DefaultServer with no timeouts; configure an http.Server with ReadHeaderTimeout (CWE-400)
+gin/gin.go:521:13: http.Server has no ReadHeaderTimeout or ReadTimeout; vulnerable to slowloris (CWE-400)
+gin/gin.go:552:8: http.Serve uses http.DefaultServer with no timeouts; configure an http.Server with ReadHeaderTimeout (CWE-400)
+gin/gin.go:589:8: http.Serve uses http.DefaultServer with no timeouts; configure an http.Server with ReadHeaderTimeout (CWE-400)

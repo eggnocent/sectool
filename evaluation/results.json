@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-28",
+  "go_version": "go1.24.4",
+  "command": "sectool -test=false ./...",
+  "before_commit": "769d932",
+  "repos": [
+    {
+      "repo": "spf13/cobra",
+      "ref": "v1.10.2",
+      "commit": "88b30ab89da2d0d0abb153818746c5a2d30eccec",
+      "before": { "findings": 8, "tp": 0, "fp": 8 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    },
+    {
+      "repo": "junegunn/fzf",
+      "ref": "v0.77.0",
+      "commit": "d93e5f50dda634a158f4f857a8df397a3e22c4a8",
+      "before": { "findings": 8, "tp": 0, "fp": 8 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    },
+    {
+      "repo": "gin-gonic/gin",
+      "ref": "v1.10.1",
+      "commit": "b5af7796535d97d9c7af42539af01d787fcb3b4d",
+      "before": { "findings": 8, "tp": 4, "fp": 4 },
+      "after": { "findings": 4, "tp": 4, "fp": 0 }
+    },
+    {
+      "repo": "labstack/echo",
+      "ref": "v4.13.4",
+      "commit": "98ca08e7dd64075b858e758d6693bf9799340756",
+      "before": { "findings": 1, "tp": 0, "fp": 1 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    },
+    {
+      "repo": "golang-migrate/migrate",
+      "ref": "v4.18.3",
+      "commit": "9023d66a0b649dbd6c99950903ebc7fd90d77ded",
+      "before": { "findings": 12, "tp": 0, "fp": 12 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    },
+    {
+      "repo": "pressly/goose",
+      "ref": "v3.26.0",
+      "commit": "3d1474de3049db2e1ba64a4fe724917292ae7790",
+      "before": { "findings": 7, "tp": 0, "fp": 7 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    },
+    {
+      "repo": "gokcehan/lf",
+      "ref": "r38",
+      "commit": "49f2a7c6c42008b02f63ffc3a39008e9628b2918",
+      "before": { "findings": 23, "tp": 0, "fp": 23 },
+      "after": { "findings": 0, "tp": 0, "fp": 0 }
+    }
+  ],
+  "totals": {
+    "before": {
+      "findings": 67,
+      "tp": 4,
+      "fp": 63,
+      "precision": 0.0597,
+      "by_cwe": { "CWE-22": 51, "CWE-89": 11, "CWE-400": 4, "CWE-78": 1 }
+    },
+    "after": {
+      "findings": 4,
+      "tp": 4,
+      "fp": 0,
+      "precision": 1.0,
+      "by_cwe": { "CWE-400": 4 }
+    },
+    "with_test_files": {
+      "before_findings": 95,
+      "before_test_only_findings": 28,
+      "after_findings": 15,
+      "after_test_only_findings": 11
+    }
+  }
+}

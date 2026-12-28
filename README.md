@@ -27,18 +27,28 @@ are assumed safe to keep false positives low.
 
 ### Taint analysis
 
-`sqlinject`, `cmdinject`, `pathtraversal`, and `ssrf` use a small
-intraprocedural taint analysis over Go SSA (see `internal/taint`). Untrusted
-sources are function parameters, `http.Request` data (`FormValue`,
-`PostFormValue`, `Header.Get`, `URL.Query`, `Body`, `URL`, ...),
-`flag.Arg`/`flag.Args`, and `os.Args`. Taint flows through string operations,
+`sqlinject`, `cmdinject`, `pathtraversal`, and `ssrf` use a small taint
+analysis over Go SSA (see `internal/taint`). Untrusted sources are incoming
+`*http.Request` objects and their data (fields such as `URL`, `Header`,
+`Body`, and methods such as `FormValue`, `PostFormValue`, `PathValue`,
+`Cookie`, `Header.Get`, `URL.Query`). Taint flows through string operations,
 formatting (`fmt.Sprintf`), builders (`strings.Builder`, `bytes.Buffer`), path
-joining, and common conversions. It does not follow values across function
-calls, so sanitizers implemented as helper functions are not recognized.
-Passing untrusted arguments to a fixed, non-shell program is not flagged as
-command injection. Since `path/filepath.Base` is not a taint propagator,
-wrapping a path with it stops the taint (e.g.
+joining, `io.ReadAll`, `net/url.Parse`, common conversions, and tainted
+receivers that produce strings, requests, or `url.Values`.
+
+Taint propagates within a function and across static calls to functions in the
+same package (call arguments flow into callee parameters, including method
+receivers) until a fixed point is reached. Function parameters are therefore
+not untrusted by themselves: a path library helper stays quiet unless a caller
+passes request-derived data. `os.Args` and `flag` values are not treated as
+untrusted by default. Passing untrusted arguments to a fixed, non-shell program
+is not flagged as command injection. Since `path/filepath.Base` is not a taint
+propagator, wrapping a path with it stops the taint (e.g.
 `os.Open(filepath.Join(base, filepath.Base(name)))` is not flagged).
+
+See [`evaluation/README.md`](evaluation/README.md) for the precision
+evaluation on seven popular repositories (67 findings / 6.0% precision before
+the request-scoped taint model, 4 findings / 100% precision after).
 
 ## Suppressing findings
 
@@ -121,7 +131,8 @@ Each analyzer lives under `analyzers/<name>/` with table-driven
 also have golden-file tests in `testdata/src/fix/`. Shared helpers live in
 `internal/analysisutil/`, the taint engine in `internal/taint/`, and the SARIF
 converter in `internal/sarif/`. CI runs `go test`, `go vet`, and a build (see
-`.github/workflows/ci.yml`).
+`.github/workflows/ci.yml`). The precision evaluation lives in `evaluation/`
+with pinned repositories and a reproduction script.
 
 ## Roadmap
 
@@ -131,16 +142,17 @@ converter in `internal/sarif/`. CI runs `go test`, `go vet`, and a build (see
       `cookiedefaults`)
 - [x] Suppression comments (`//sectool:ignore CWE-328 -- reason`)
 - [x] SARIF output for GitHub code scanning (`sectool sarif ./...`)
-- [ ] Evaluation against popular open-source Go repositories (precision / false
-      positive rate)
+- [x] Evaluation against popular open-source Go repositories ([precision
+      evaluation](evaluation/README.md): 67 findings → 4, precision 6.0% → 100%)
 - [ ] Publish a GitHub Action and pre-commit hook
 
 ## Limitations
 
-- No interprocedural taint analysis yet: parameters are always treated as
-  untrusted, and values do not flow through user-defined helper functions.
-- Taint sources are limited to `net/http` request data, `flag`, `os.Args`, and
-  function parameters; third-party frameworks are not modeled.
+- Interprocedural taint propagation is limited to static calls within the same
+  package. It does not model interface dispatch, closures escaping across
+  function boundaries, or taint flowing out through helper return values.
+- Taint sources are limited to `net/http` request data; CLI arguments,
+  environment variables, and third-party web frameworks are not modeled.
 - Rules look at standard library APIs only; third-party framework wrappers are
   not matched unless they call through to the standard library.
 - There is no sanitizer model: calls outside the propagator list (including

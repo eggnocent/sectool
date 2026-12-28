@@ -1,10 +1,17 @@
-// Package taint implements a small intraprocedural taint analysis over Go SSA.
+// Package taint implements a small taint analysis over Go SSA.
 //
-// Function parameters, HTTP request data, os.Args, and flag values are treated
-// as untrusted sources. Taint propagates through string operations, formatting,
-// builders, and common data-flow instructions. The analysis is intentionally
-// conservative: it never follows values across function calls, so sanitizers
-// implemented as helper functions are not recognized.
+// Untrusted sources are HTTP request data (request fields and accessor methods
+// such as FormValue, PostFormValue, Header.Get, URL.Query, PathValue, Cookie)
+// and explicit propagators (fmt.Sprintf, strings.Join, io.ReadAll, ...).
+// Function parameters are not assumed untrusted by default; taint flows into
+// them from call sites within the same package via static calls, which keeps
+// library and CLI functions that merely accept a path or query argument from
+// being flagged unless a caller passes untrusted data.
+//
+// Taint propagation is intraprocedural plus intra-package through static calls.
+// It does not cross package boundaries, does not resolve interface dispatch,
+// and does not propagate through helper return values. Calls outside the
+// propagator list are treated as stopping taint.
 package taint
 
 import (
@@ -23,18 +30,63 @@ import (
 // holds the SSA values computed to be influenced by untrusted input.
 type Callback func(common *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos)
 
-// Run computes intraprocedural taint for every source function in the package
-// and invokes check for each statically resolved call.
+// Run computes taint for every source function in the package and invokes
+// check for each statically resolved call. Taint is propagated within each
+// function and from call arguments to parameters of functions in the same
+// package until a fixed point is reached.
 func Run(pass *analysis.Pass, check Callback) {
 	s, ok := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	if !ok {
 		return
 	}
+	var funcs []*ssa.Function
+	inPkg := make(map[*ssa.Function]bool)
 	for _, fn := range s.SrcFuncs {
 		if len(fn.Blocks) == 0 {
 			continue
 		}
-		tainted := compute(fn)
+		funcs = append(funcs, fn)
+		inPkg[fn] = true
+	}
+	tainted := make(map[*ssa.Function]map[ssa.Value]bool, len(funcs))
+	for _, fn := range funcs {
+		t := make(map[ssa.Value]bool)
+		// Incoming HTTP request objects are untrusted sources. Seeding the
+		// request parameter lets request fields and methods carry taint
+		// without treating every url.URL or http.Header value in the program
+		// as attacker-controlled.
+		for _, param := range fn.Params {
+			if analysisutil.IsNamed(param.Type(), "net/http", "Request") {
+				t[param] = true
+			}
+		}
+		tainted[fn] = t
+	}
+
+	for {
+		changed := false
+		for _, fn := range funcs {
+			t := tainted[fn]
+			set := func(v ssa.Value) {
+				if v != nil && !t[v] {
+					t[v] = true
+					changed = true
+				}
+			}
+			for _, b := range fn.Blocks {
+				for _, instr := range b.Instrs {
+					propagate(instr, t, set)
+					propagateToCallee(instr, t, inPkg, tainted, &changed)
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	for _, fn := range funcs {
+		t := tainted[fn]
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				common := callCommon(instr)
@@ -45,41 +97,28 @@ func Run(pass *analysis.Pass, check Callback) {
 				if fnObj == nil {
 					continue
 				}
-				check(common, fnObj, tainted, instr.Pos())
+				check(common, fnObj, t, instr.Pos())
 			}
 		}
 	}
 }
 
-func compute(fn *ssa.Function) map[ssa.Value]bool {
-	t := make(map[ssa.Value]bool)
-
-	// Seed untrusted sources: function parameters (except the receiver).
-	start := 0
-	if fn.Signature.Recv() != nil && len(fn.Params) > 0 {
-		start = 1
+// propagateToCallee marks parameters of a same-package callee as tainted when
+// the corresponding argument at a static call site is tainted.
+func propagateToCallee(instr ssa.Instruction, t map[ssa.Value]bool, inPkg map[*ssa.Function]bool, tainted map[*ssa.Function]map[ssa.Value]bool, changed *bool) {
+	c := callCommon(instr)
+	if c == nil {
+		return
 	}
-	for i := start; i < len(fn.Params); i++ {
-		if taintable(fn.Params[i].Type()) {
-			t[fn.Params[i]] = true
-		}
+	callee := c.StaticCallee()
+	if callee == nil || !inPkg[callee] || len(callee.Params) != len(c.Args) {
+		return
 	}
-
-	for {
-		changed := false
-		set := func(v ssa.Value) {
-			if v != nil && !t[v] {
-				t[v] = true
-				changed = true
-			}
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				propagate(instr, t, set)
-			}
-		}
-		if !changed {
-			return t
+	ct := tainted[callee]
+	for i, arg := range c.Args {
+		if t[arg] && !ct[callee.Params[i]] {
+			ct[callee.Params[i]] = true
+			*changed = true
 		}
 	}
 }
@@ -95,10 +134,6 @@ func propagate(instr ssa.Instruction, t map[ssa.Value]bool, set func(ssa.Value))
 			return
 		}
 		if t[in.X] {
-			set(in)
-			return
-		}
-		if g, ok := in.X.(*ssa.Global); ok && isOSArgs(g) {
 			set(in)
 		}
 	case *ssa.Store:
@@ -192,8 +227,9 @@ func propagateCall(call ssa.Value, c *ssa.CallCommon, t map[ssa.Value]bool, set 
 	recv := receiver(c)
 	args := ExplicitArgs(c)
 
-	// A tainted receiver producing a string-like result carries the taint.
-	if recv != nil && t[recv] && resultTaintable(fn) {
+	// A tainted receiver producing a string, request, or URL-values result
+	// carries the taint.
+	if recv != nil && t[recv] && resultCarriesTaint(fn) {
 		set(call)
 	}
 
@@ -299,24 +335,13 @@ func fieldName(t types.Type, idx int) string {
 }
 
 func isSourceField(t types.Type, field string) bool {
-	switch {
-	case analysisutil.IsNamed(t, "net/http", "Request"):
+	if analysisutil.IsNamed(t, "net/http", "Request") {
 		switch field {
-		case "Body", "RequestURI", "Form", "PostForm", "URL", "Host":
-			return true
-		}
-	case analysisutil.IsNamed(t, "net/url", "URL"):
-		switch field {
-		case "Path", "RawPath", "RawQuery", "Fragment", "RawFragment":
+		case "Body", "RequestURI", "Form", "PostForm", "URL", "Host", "Header", "Trailer":
 			return true
 		}
 	}
 	return false
-}
-
-func isOSArgs(g *ssa.Global) bool {
-	obj := g.Object()
-	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "os" && obj.Name() == "Args"
 }
 
 func receiverNamed(fn *types.Func) string {
@@ -345,17 +370,11 @@ func isSourceCall(fn *types.Func) bool {
 	case pkg == "net/http" && recv == "net/http.Request" &&
 		(name == "FormValue" || name == "PostFormValue" || name == "PathValue" || name == "Cookie"):
 		return true
-	case pkg == "net/http" && recv == "net/http.Header" && name == "Get":
-		return true
-	case pkg == "net/url" && recv == "net/url.URL" && name == "Query":
-		return true
-	case pkg == "flag" && (name == "Arg" || name == "Args"):
-		return true
 	}
 	return false
 }
 
-func resultTaintable(fn *types.Func) bool {
+func resultCarriesTaint(fn *types.Func) bool {
 	if fn == nil {
 		return false
 	}
@@ -363,7 +382,12 @@ func resultTaintable(fn *types.Func) bool {
 	if !ok || sig.Results().Len() == 0 {
 		return false
 	}
-	return taintable(sig.Results().At(0).Type())
+	t := sig.Results().At(0).Type()
+	if taintable(t) {
+		return true
+	}
+	return analysisutil.IsNamed(t, "net/http", "Request") ||
+		analysisutil.IsNamed(t, "net/url", "Values")
 }
 
 func isBuilder(t types.Type) bool {
@@ -371,32 +395,36 @@ func isBuilder(t types.Type) bool {
 }
 
 var propagators = map[string]bool{
-	"fmt.Sprintf":         true,
-	"fmt.Sprint":          true,
-	"fmt.Sprintln":        true,
-	"strings.Join":        true,
-	"strings.TrimSpace":   true,
-	"strings.Trim":        true,
-	"strings.TrimLeft":    true,
-	"strings.TrimRight":   true,
-	"strings.TrimPrefix":  true,
-	"strings.TrimSuffix":  true,
-	"strings.ToLower":     true,
-	"strings.ToUpper":     true,
-	"strings.ToTitle":     true,
-	"strings.Replace":     true,
-	"strings.ReplaceAll":  true,
-	"strings.Repeat":      true,
-	"strings.Clone":       true,
-	"strings.Cut":         true,
-	"strings.CutPrefix":   true,
-	"strings.CutSuffix":   true,
-	"strconv.Itoa":        true,
-	"strconv.FormatInt":   true,
-	"strconv.FormatUint":  true,
-	"strconv.FormatBool":  true,
-	"strconv.FormatFloat": true,
-	"path.Join":           true,
-	"path/filepath.Join":  true,
-	"regexp.QuoteMeta":    true,
+	"fmt.Sprintf":             true,
+	"fmt.Sprint":              true,
+	"fmt.Sprintln":            true,
+	"strings.Join":            true,
+	"strings.TrimSpace":       true,
+	"strings.Trim":            true,
+	"strings.TrimLeft":        true,
+	"strings.TrimRight":       true,
+	"strings.TrimPrefix":      true,
+	"strings.TrimSuffix":      true,
+	"strings.ToLower":         true,
+	"strings.ToUpper":         true,
+	"strings.ToTitle":         true,
+	"strings.Replace":         true,
+	"strings.ReplaceAll":      true,
+	"strings.Repeat":          true,
+	"strings.Clone":           true,
+	"strings.Cut":             true,
+	"strings.CutPrefix":       true,
+	"strings.CutSuffix":       true,
+	"strconv.Itoa":            true,
+	"strconv.FormatInt":       true,
+	"strconv.FormatUint":      true,
+	"strconv.FormatBool":      true,
+	"strconv.FormatFloat":     true,
+	"path.Join":               true,
+	"path/filepath.Join":      true,
+	"regexp.QuoteMeta":        true,
+	"io.ReadAll":              true,
+	"io/ioutil.ReadAll":       true,
+	"net/url.Parse":           true,
+	"net/url.ParseRequestURI": true,
 }
