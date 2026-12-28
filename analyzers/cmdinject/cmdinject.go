@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/eggnocent/sectool/internal/analysisutil"
@@ -21,7 +20,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "cmdinject",
 	Doc:      "reports command execution built from untrusted input (taint analysis)",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{taint.Analyzer},
 	Run:      run,
 }
 
@@ -44,7 +43,7 @@ var shellPrograms = map[string]bool{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, taint.SinkCommand, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Check(pass, taint.SinkCommand, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
 		if fn.Pkg() == nil || fn.Pkg().Path() != "os/exec" {
 			return
 		}
@@ -63,7 +62,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 
 		// The executable itself comes from an untrusted source.
-		if tainted[args[0]] {
+		if tainted(args[0]) {
 			rep.Reportf(pos, "CWE-78", "command executable is derived from untrusted input")
 			return
 		}
@@ -79,7 +78,7 @@ func run(pass *analysis.Pass) (any, error) {
 			return
 		}
 		for _, a := range args[1:] {
-			if tainted[a] {
+			if tainted(a) {
 				rep.Reportf(pos, "CWE-78", "shell command is built from untrusted input")
 				return
 			}

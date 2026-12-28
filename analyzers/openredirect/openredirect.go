@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/eggnocent/sectool/internal/analysisutil"
@@ -21,19 +20,19 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "openredirect",
 	Doc:      "reports HTTP redirects whose target is built from untrusted input (taint analysis)",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{taint.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, taint.SinkRedirect, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Check(pass, taint.SinkRedirect, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
 		if fn.Pkg() == nil {
 			return
 		}
 		target, label := redirectTarget(c, fn)
-		if target == nil || !tainted[target] {
+		if target == nil || !tainted(target) {
 			return
 		}
 		if safeRedirectPrefix(target) {

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/eggnocent/sectool/internal/analysisutil"
@@ -20,7 +19,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "sqlinject",
 	Doc:      "reports SQL queries built from untrusted input (taint analysis)",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{taint.Analyzer},
 	Run:      run,
 }
 
@@ -38,7 +37,7 @@ var queryMethods = map[string]bool{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, taint.SinkSQL, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Check(pass, taint.SinkSQL, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
 		if fn.Pkg() == nil || fn.Pkg().Path() != "database/sql" || !queryMethods[fn.Name()] {
 			return
 		}
@@ -63,7 +62,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if idx >= len(args) {
 			return
 		}
-		if tainted[args[idx]] {
+		if tainted(args[idx]) {
 			rep.Reportf(pos, "CWE-89", "SQL query is built from untrusted input; use parameterized queries")
 		}
 	})

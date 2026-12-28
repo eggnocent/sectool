@@ -98,6 +98,8 @@ var analyzerDescriptions = map[string]string{
 	"cmdinject":         "Command injection via untrusted input",
 	"pathtraversal":     "Path traversal via untrusted input",
 	"ssrf":              "Server-side request forgery via untrusted input",
+	"openredirect":      "Open redirect via untrusted input",
+	"failopen":          "Error handler fails open after writing a response",
 }
 
 var cweRe = regexp.MustCompile(`\(CWE-([0-9]+)\)$`)

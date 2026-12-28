@@ -7,7 +7,6 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/eggnocent/sectool/internal/analysisutil"
@@ -19,7 +18,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "pathtraversal",
 	Doc:      "reports filesystem and archive operations whose path is built from untrusted input (taint analysis)",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{taint.Analyzer},
 	Run:      run,
 }
 
@@ -61,7 +60,7 @@ var ioutilPathArg = map[string]int{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, taint.SinkPath, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Check(pass, taint.SinkPath, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
 		if fn.Pkg() == nil {
 			return
 		}
@@ -69,18 +68,18 @@ func run(pass *analysis.Pass) (any, error) {
 		switch fn.Pkg().Path() {
 		case "os":
 			idx, ok := osPathArg[fn.Name()]
-			if !ok || idx >= len(args) || !tainted[args[idx]] {
+			if !ok || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "os.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
 		case "io/ioutil":
 			idx, ok := ioutilPathArg[fn.Name()]
-			if !ok || idx >= len(args) || !tainted[args[idx]] {
+			if !ok || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "ioutil.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
 		case "archive/zip":
-			if fn.Name() != "OpenReader" || len(args) == 0 || !tainted[args[0]] {
+			if fn.Name() != "OpenReader" || len(args) == 0 || !tainted(args[0]) {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "zip.OpenReader path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory")
@@ -92,7 +91,7 @@ func run(pass *analysis.Pass) (any, error) {
 			case "ServeFileFS":
 				idx = 3
 			}
-			if idx < 0 || idx >= len(args) || !tainted[args[idx]] {
+			if idx < 0 || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
 			rep.Reportf(pos, "CWE-22", "http.%s path is built from untrusted input; validate or sanitize the path", fn.Name())

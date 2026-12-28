@@ -66,6 +66,8 @@ not other sinks. `path/filepath.Clean` is not a path sanitizer because `..`
 segments survive it, and `html.EscapeString` is not treated as a sanitizer for
 SQL, command, or redirect sinks. Calls outside the propagator and sanitizer
 lists stop taint; integer conversions such as `strconv.Atoi` thus clear taint.
+The fixed point runs once per package: a shared helper analyzer computes taint
+bitmasks for every sink, and each rule reads the same result.
 
 `openredirect` treats a target as safe only when it starts with a constant
 prefix that fixes the origin or a non-empty path on the same site, such as
@@ -194,9 +196,9 @@ Each analyzer lives under `analyzers/<name>/` with table-driven
 `analysistest` fixtures in `testdata/src/a/`. Analyzers that offer autofixes
 also have golden-file tests in `testdata/src/fix/`. Shared helpers live in
 `internal/analysisutil/`, the taint engine in `internal/taint/`, and the SARIF
-converter in `internal/sarif/`. CI runs `go test`, `go vet`, and a build (see
-`.github/workflows/ci.yml`). The precision evaluation lives in `evaluation/`
-with pinned repositories and a reproduction script.
+converter in `internal/sarif/`. CI checks formatting, runs `go test -race`,
+`go vet`, and a build (see `.github/workflows/ci.yml`). The precision evaluation
+lives in `evaluation/` with pinned repositories and a reproduction script.
 
 ## Roadmap
 

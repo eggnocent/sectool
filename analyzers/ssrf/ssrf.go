@@ -7,7 +7,6 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"github.com/eggnocent/sectool/internal/analysisutil"
@@ -18,7 +17,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "ssrf",
 	Doc:      "reports outbound HTTP requests whose URL is built from untrusted input (taint analysis)",
-	Requires: []*analysis.Analyzer{buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{taint.Analyzer},
 	Run:      run,
 }
 
@@ -43,19 +42,19 @@ var clientMethods = map[string]bool{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, taint.SinkSSRF, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Check(pass, taint.SinkSSRF, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
 		if fn.Pkg() == nil || fn.Pkg().Path() != "net/http" {
 			return
 		}
 		args := taint.ExplicitArgs(c)
 		if idx, ok := packageFuncs[fn.Name()]; ok && isPackageFunc(fn) {
-			if idx < len(args) && tainted[args[idx]] {
+			if idx < len(args) && tainted(args[idx]) {
 				rep.Reportf(pos, "CWE-918", "http.%s URL is built from untrusted input; validate against an allowlist of hosts and schemes", fn.Name())
 			}
 			return
 		}
 		if clientMethods[fn.Name()] && isClientMethod(fn) {
-			if len(args) > 0 && tainted[args[0]] {
+			if len(args) > 0 && tainted(args[0]) {
 				rep.Reportf(pos, "CWE-918", "http.Client.%s URL is built from untrusted input; validate against an allowlist of hosts and schemes", fn.Name())
 			}
 		}

@@ -113,6 +113,27 @@ func TestConvert(t *testing.T) {
 	}
 }
 
+func TestConvertRuleDescriptions(t *testing.T) {
+	input := `{"pkg": {
+		"openredirect": [{"posn": "/w/a.go:1:1", "end": "/w/a.go:1:1", "message": "redirect (CWE-601)"}],
+		"failopen": [{"posn": "/w/b.go:2:2", "end": "/w/b.go:2:2", "message": "fail open (CWE-755)"}]
+	}}`
+	log, err := Convert([]byte(input), "/w")
+	if err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	rules := log.Runs[0].Tool.Driver.Rules
+	if len(rules) != 2 {
+		t.Fatalf("got %d rules, want 2", len(rules))
+	}
+	if got, want := rules[0].ShortDescription.Text, "Error handler fails open after writing a response (CWE-755)"; got != want {
+		t.Errorf("failopen description = %q, want %q", got, want)
+	}
+	if got, want := rules[1].ShortDescription.Text, "Open redirect via untrusted input (CWE-601)"; got != want {
+		t.Errorf("openredirect description = %q, want %q", got, want)
+	}
+}
+
 func TestConvertAnalyzerError(t *testing.T) {
 	input := `{"pkg": {"bad": {"error": "boom"}}}`
 	if _, err := Convert([]byte(input), ""); err == nil || !strings.Contains(err.Error(), "boom") {
