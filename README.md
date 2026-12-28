@@ -69,6 +69,16 @@ lists stop taint; integer conversions such as `strconv.Atoi` thus clear taint.
 The fixed point runs once per package: a shared helper analyzer computes taint
 bitmasks for every sink, and each rule reads the same result.
 
+Struct-binding APIs feed taint into destination structs.
+`encoding/json` and `encoding/xml` `Unmarshal` / `Decoder.Decode` (along with
+`gopkg.in/yaml.v2`, `gopkg.in/yaml.v3`, and `sigs.k8s.io/yaml`) taint the
+destination when the encoded input is tainted. Gin's `Bind*` / `ShouldBind*`
+methods, Echo's `Bind` and `DefaultBinder` methods, and Fiber's `BodyParser` /
+`QueryParser` / `ParamsParser` / `ReqHeaderParser` taint their destination
+struct unconditionally because request data is attacker-controlled. Values
+loaded from a bound struct's fields carry that taint into sinks. The model is
+field-insensitive: binding taints every field of the destination struct.
+
 `openredirect` treats a target as safe only when it starts with a constant
 prefix that fixes the origin or a non-empty path on the same site, such as
 `/items/` + id, `fmt.Sprintf("/items/%s", id)`, or
@@ -217,17 +227,22 @@ lives in `evaluation/` with pinned repositories and a reproduction script.
 - [x] Open redirect (CWE-601) and fail-open error handling (CWE-755) rules
 - [x] Taint propagation through same-package helper return values and explicit
       per-sink sanitizers
+- [x] Struct-binding sources for JSON/XML/YAML decoders and Gin/Echo/Fiber
+      request binders
 
 ## Limitations
 
 - Interprocedural taint propagation is limited to static calls within the same
   package. Arguments flow into callee parameters and return values flow back to
   call sites, but interface dispatch, closures escaping across function
-  boundaries, and taint stored in struct fields across calls are not modeled.
-- Taint sources are limited to `net/http` request data and the Gin, Echo,
-  Fiber, and Chi accessors listed above; CLI arguments, environment variables,
-  other frameworks, and struct-binding APIs (`ShouldBind`, `Bind`,
-  `QueryParser`) are not modeled.
+  boundaries, and writes through pointer parameters back to callers (including
+  binding into a caller-owned struct inside a helper) are not modeled.
+- Taint sources are limited to `net/http` request data, the Gin, Echo, Fiber,
+  and Chi accessors listed above, and the struct-binding APIs listed above;
+  CLI arguments, environment variables, other frameworks, other binder
+  libraries (such as `go-chi/render` and Echo's `ValueBinder`), and validation
+  based on struct tags are not modeled. Bound destination structs are tainted
+  field-insensitively.
 - Sinks are standard library APIs only; framework accessors are modeled as
   sources, but framework-specific sinks and wrappers are not matched unless
   they call through to the standard library.

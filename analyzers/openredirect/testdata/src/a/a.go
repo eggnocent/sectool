@@ -32,6 +32,18 @@ func ginHandler(c *gin.Context) {
 	c.Redirect(http.StatusFound, c.Query("next")) // want `gin.Context.Redirect redirect target is built from untrusted input`
 }
 
+type redirectInput struct {
+	Next string
+}
+
+func ginBindHandler(c *gin.Context) {
+	var in redirectInput
+	if err := c.ShouldBindQuery(&in); err != nil {
+		return
+	}
+	c.Redirect(http.StatusFound, in.Next) // want `gin.Context.Redirect redirect target is built from untrusted input`
+}
+
 func echoHandler(c echo.Context) {
 	_ = c.Redirect(http.StatusFound, c.QueryParam("next")) // want `echo.Context.Redirect redirect target is built from untrusted input`
 }

@@ -1,9 +1,14 @@
 package flow
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"net/http"
 	"net/url"
 	"path/filepath"
+
+	"github.com/gin-gonic/gin"
+	"gopkg.in/yaml.v3"
 )
 
 func sinkPath(s string)     {}
@@ -35,6 +40,11 @@ func recursive(r *http.Request, n int) string {
 		return recursive(r, n-1)
 	}
 	return r.FormValue("x")
+}
+
+type payload struct {
+	Name string
+	Tag  string
 }
 
 func flows(r *http.Request) {
@@ -69,4 +79,53 @@ func flows(r *http.Request) {
 
 	// Recursive helpers reach a fixed point.
 	sinkPath(recursive(r, 2)) // want `tainted sinkPath`
+}
+
+func boundJSON(r *http.Request) {
+	var p payload
+	json.Unmarshal([]byte(r.FormValue("body")), &p)
+	sinkSQL(p.Name) // want `tainted sinkSQL`
+}
+
+func boundDecoder(r *http.Request) {
+	var p payload
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		return
+	}
+	sinkPath(p.Name) // want `tainted sinkPath`
+}
+
+func boundXML(r *http.Request) {
+	var p payload
+	xml.Unmarshal([]byte(r.FormValue("body")), &p)
+	sinkRedirect(p.Name) // want `tainted sinkRedirect`
+}
+
+func boundTrusted() {
+	var p payload
+	json.Unmarshal([]byte(`{"Name":"safe"}`), &p)
+	sinkSQL(p.Name)
+}
+
+func boundSanitized(r *http.Request) {
+	var p payload
+	json.Unmarshal([]byte(filepath.Base(r.FormValue("body"))), &p)
+	sinkPath(p.Name)
+	sinkSQL(p.Name) // want `tainted sinkSQL`
+}
+
+func boundGin(c *gin.Context) {
+	var p payload
+	_ = c.ShouldBindJSON(&p)
+	sinkSQL(p.Name) // want `tainted sinkSQL`
+}
+
+func boundYAML(r *http.Request) {
+	var p payload
+	_ = yaml.Unmarshal([]byte(r.FormValue("body")), &p)
+	sinkSQL(p.Name) // want `tainted sinkSQL`
+
+	var q payload
+	_ = yaml.NewDecoder(r.Body).Decode(&q)
+	sinkPath(q.Name) // want `tainted sinkPath`
 }

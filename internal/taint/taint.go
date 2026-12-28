@@ -11,8 +11,10 @@
 //
 // Taint propagation is intraprocedural plus intra-package through static calls:
 // arguments flow into callee parameters and callee return values flow back to
-// call results. It does not cross package boundaries, does not resolve
-// interface dispatch, and does not track struct fields across calls. Calls
+// call results. Struct-binding APIs (JSON/XML/YAML decoding and Gin, Echo, and
+// Fiber request binders) mark their destination struct as untrusted. It does
+// not cross package boundaries, does not resolve interface dispatch, and does
+// not propagate writes through pointer parameters back to callers. Calls
 // outside the propagator and sanitizer models are treated as stopping taint.
 package taint
 
@@ -296,6 +298,7 @@ func propagate(instr ssa.Instruction, t sinkSet, set setter) {
 		set(in, t[in.Iter])
 	case *ssa.Call:
 		propagateCall(in, &in.Call, t, set)
+		propagateBind(in, t, set)
 	}
 }
 
@@ -586,58 +589,200 @@ func sanitizerMask(fn *types.Func) Sink {
 	return sanitizers[fn.Pkg().Path()+"."+fn.Name()]
 }
 
+// unmarshalFuncs maps package-level decoding functions to the argument index
+// of the encoded input and the destination pointer. When the input is tainted
+// the destination struct becomes tainted for the same sinks.
+var unmarshalFuncs = map[string][2]int{
+	"encoding/json.Unmarshal":    {0, 1},
+	"encoding/xml.Unmarshal":     {0, 1},
+	"gopkg.in/yaml.v2.Unmarshal": {0, 1},
+	"gopkg.in/yaml.v3.Unmarshal": {0, 1},
+	"sigs.k8s.io/yaml.Unmarshal": {0, 1},
+}
+
+// decoderDecode maps decoder methods to the destination argument index. The
+// decoder carries taint from its input reader (see propagators), so Decode
+// transfers that taint to the destination struct.
+var decoderDecode = map[string]int{
+	"encoding/json.Decoder.Decode":    0,
+	"encoding/xml.Decoder.Decode":     0,
+	"gopkg.in/yaml.v2.Decoder.Decode": 0,
+	"gopkg.in/yaml.v3.Decoder.Decode": 0,
+}
+
+var ginBindMethods = map[string]int{
+	"Bind":                   0,
+	"BindJSON":               0,
+	"BindXML":                0,
+	"BindQuery":              0,
+	"BindYAML":               0,
+	"BindTOML":               0,
+	"BindHeader":             0,
+	"BindUri":                0,
+	"MustBindWith":           0,
+	"ShouldBind":             0,
+	"ShouldBindJSON":         0,
+	"ShouldBindXML":          0,
+	"ShouldBindQuery":        0,
+	"ShouldBindYAML":         0,
+	"ShouldBindTOML":         0,
+	"ShouldBindHeader":       0,
+	"ShouldBindUri":          0,
+	"ShouldBindWith":         0,
+	"ShouldBindBodyWith":     0,
+	"ShouldBindBodyWithJSON": 0,
+	"ShouldBindBodyWithXML":  0,
+	"ShouldBindBodyWithYAML": 0,
+	"ShouldBindBodyWithTOML": 0,
+}
+
+var fiberBindMethods = map[string]int{
+	"BodyParser":      0,
+	"QueryParser":     0,
+	"ParamsParser":    0,
+	"ReqHeaderParser": 0,
+}
+
+// frameworkBinders maps binding method receivers to their destination argument
+// indexes. Calls on request contexts always bind attacker-controlled data, so
+// the destination is tainted unconditionally.
+var frameworkBinders = map[string]map[string]int{
+	"github.com/gin-gonic/gin.Context": ginBindMethods,
+	"github.com/labstack/echo/v4.Context": {
+		"Bind": 0,
+	},
+	"github.com/labstack/echo/v4.Binder": {
+		"Bind": 0,
+	},
+	"github.com/labstack/echo/v4.DefaultBinder": {
+		"Bind":            0,
+		"BindBody":        1,
+		"BindHeaders":     1,
+		"BindPathParams":  1,
+		"BindQueryParams": 1,
+	},
+	"github.com/gofiber/fiber/v2.Ctx": fiberBindMethods,
+	"github.com/gofiber/fiber/v3.Ctx": fiberBindMethods,
+}
+
+// propagateBind marks a binding call's destination struct as tainted. It
+// handles standard-library unmarshalers and decoders (whose taint follows the
+// encoded input) and framework request binders (whose data is untrusted by
+// construction).
+func propagateBind(call *ssa.Call, t sinkSet, set setter) {
+	c := &call.Call
+	fn := calleeObject(c)
+	if fn == nil || fn.Pkg() == nil {
+		return
+	}
+	args := ExplicitArgs(c)
+
+	if methods, ok := frameworkBinders[receiverNamed(fn)]; ok {
+		if dst, ok := methods[fn.Name()]; ok && dst < len(args) {
+			taintIndirect(args[dst], allSinks, set)
+		}
+		return
+	}
+
+	if analysisutil.IsPackageFunc(fn) {
+		if argsIdx, ok := unmarshalFuncs[fn.Pkg().Path()+"."+fn.Name()]; ok {
+			src, dst := argsIdx[0], argsIdx[1]
+			if src < len(args) && dst < len(args) {
+				if mask := t[args[src]]; mask != 0 {
+					taintIndirect(args[dst], mask, set)
+				}
+			}
+			return
+		}
+	}
+
+	if dst, ok := decoderDecode[receiverNamed(fn)+"."+fn.Name()]; ok {
+		if recv := receiver(c); recv != nil && dst < len(args) {
+			if mask := t[recv]; mask != 0 {
+				taintIndirect(args[dst], mask, set)
+			}
+		}
+	}
+}
+
+// taintIndirect applies taint to the value behind an interface wrapper or
+// pointer conversion so that later field loads observe it.
+func taintIndirect(v ssa.Value, mask Sink, set setter) {
+	for v != nil {
+		switch x := v.(type) {
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.TypeAssert:
+			v = x.X
+		default:
+			set(v, mask)
+			return
+		}
+	}
+}
+
 var propagators = map[string]bool{
-	"fmt.Sprintf":             true,
-	"fmt.Sprint":              true,
-	"fmt.Sprintln":            true,
-	"html.EscapeString":       true,
-	"strings.Join":            true,
-	"strings.TrimSpace":       true,
-	"strings.Trim":            true,
-	"strings.TrimLeft":        true,
-	"strings.TrimRight":       true,
-	"strings.TrimPrefix":      true,
-	"strings.TrimSuffix":      true,
-	"strings.ToLower":         true,
-	"strings.ToUpper":         true,
-	"strings.ToTitle":         true,
-	"strings.Replace":         true,
-	"strings.ReplaceAll":      true,
-	"strings.Repeat":          true,
-	"strings.Clone":           true,
-	"strings.Cut":             true,
-	"strings.CutPrefix":       true,
-	"strings.CutSuffix":       true,
-	"strconv.Itoa":            true,
-	"strconv.FormatInt":       true,
-	"strconv.FormatUint":      true,
-	"strconv.FormatBool":      true,
-	"strconv.FormatFloat":     true,
-	"path.Base":               true,
-	"path.Clean":              true,
-	"path.Dir":                true,
-	"path.Join":               true,
-	"path/filepath.Base":      true,
-	"path/filepath.Clean":     true,
-	"path/filepath.Dir":       true,
-	"path/filepath.Join":      true,
-	"regexp.QuoteMeta":        true,
-	"io.ReadAll":              true,
-	"io/ioutil.ReadAll":       true,
-	"net/url.Parse":           true,
-	"net/url.ParseRequestURI": true,
-	"net/url.QueryEscape":     true,
-	"net/url.QueryUnescape":   true,
-	"net/url.PathUnescape":    true,
-	"bytes.NewReader":         true,
-	"bytes.NewBuffer":         true,
-	"bytes.NewBufferString":   true,
-	"strings.NewReader":       true,
-	"bufio.NewReader":         true,
-	"bufio.NewReaderSize":     true,
-	"archive/zip.NewReader":   true,
-	"archive/zip.OpenReader":  true,
-	"archive/tar.NewReader":   true,
-	"compress/gzip.NewReader": true,
-	"compress/zlib.NewReader": true,
+	"fmt.Sprintf":                 true,
+	"fmt.Sprint":                  true,
+	"fmt.Sprintln":                true,
+	"html.EscapeString":           true,
+	"strings.Join":                true,
+	"strings.TrimSpace":           true,
+	"strings.Trim":                true,
+	"strings.TrimLeft":            true,
+	"strings.TrimRight":           true,
+	"strings.TrimPrefix":          true,
+	"strings.TrimSuffix":          true,
+	"strings.ToLower":             true,
+	"strings.ToUpper":             true,
+	"strings.ToTitle":             true,
+	"strings.Replace":             true,
+	"strings.ReplaceAll":          true,
+	"strings.Repeat":              true,
+	"strings.Clone":               true,
+	"strings.Cut":                 true,
+	"strings.CutPrefix":           true,
+	"strings.CutSuffix":           true,
+	"strconv.Itoa":                true,
+	"strconv.FormatInt":           true,
+	"strconv.FormatUint":          true,
+	"strconv.FormatBool":          true,
+	"strconv.FormatFloat":         true,
+	"path.Base":                   true,
+	"path.Clean":                  true,
+	"path.Dir":                    true,
+	"path.Join":                   true,
+	"path/filepath.Base":          true,
+	"path/filepath.Clean":         true,
+	"path/filepath.Dir":           true,
+	"path/filepath.Join":          true,
+	"regexp.QuoteMeta":            true,
+	"io.ReadAll":                  true,
+	"io/ioutil.ReadAll":           true,
+	"net/url.Parse":               true,
+	"net/url.ParseRequestURI":     true,
+	"net/url.QueryEscape":         true,
+	"net/url.QueryUnescape":       true,
+	"net/url.PathUnescape":        true,
+	"bytes.NewReader":             true,
+	"bytes.NewBuffer":             true,
+	"bytes.NewBufferString":       true,
+	"strings.NewReader":           true,
+	"bufio.NewReader":             true,
+	"bufio.NewReaderSize":         true,
+	"archive/zip.NewReader":       true,
+	"archive/zip.OpenReader":      true,
+	"archive/tar.NewReader":       true,
+	"compress/gzip.NewReader":     true,
+	"compress/zlib.NewReader":     true,
+	"encoding/json.NewDecoder":    true,
+	"encoding/xml.NewDecoder":     true,
+	"gopkg.in/yaml.v2.NewDecoder": true,
+	"gopkg.in/yaml.v3.NewDecoder": true,
 }

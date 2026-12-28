@@ -144,6 +144,14 @@ pass through `sanitizeURI`, which removes protocol-relative leading slashes.
 Modeling that framework normalization helper as a redirect sanitizer keeps
 those paths clean without weakening the general redirect rule.
 
+### Re-run after struct-binding sources
+
+The taint engine now taints destination structs populated by JSON/XML/YAML
+unmarshalers and decoders (when the encoded input is tainted) and by Gin,
+Echo, and Fiber request binders. The same pinned repositories were scanned
+again with `-test=false ./...`. The result was unchanged: 5 findings, all 5 TP
+(precision 100%), with no new findings.
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the
@@ -167,8 +175,8 @@ Use `-test=false` in CI or suppression comments for intentional test fixtures.
   `analysistest` fixtures.
 - Interprocedural propagation is limited to static calls within one package.
   Arguments and return values are tracked, but taint does not flow through
-  interface dispatch, closures across function boundaries, or struct fields
-  passed across calls, so some real flows are missed.
+  interface dispatch, closures across function boundaries, or writes through
+  pointer parameters back to callers, so some real flows are missed.
 - Sanitizer recognition is an explicit per-sink list (`filepath.Base` for
   paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects).
   Custom validation helpers and other library sanitizers are not recognized.

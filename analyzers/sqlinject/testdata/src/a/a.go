@@ -2,6 +2,7 @@ package a
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"html"
 	"net/http"
@@ -69,6 +70,32 @@ func (s store) find(query string) {
 func ginHandler(c *gin.Context, db *sql.DB) {
 	db.Query("SELECT * FROM users WHERE name = '" + c.Query("name") + "'") // want `SQL query is built from untrusted input`
 	db.Query("SELECT * FROM users WHERE id = " + c.Param("id"))            // want `SQL query is built from untrusted input`
+}
+
+type userInput struct {
+	Name string
+}
+
+func ginBindHandler(c *gin.Context, db *sql.DB) {
+	var in userInput
+	if err := c.ShouldBindJSON(&in); err != nil {
+		return
+	}
+	db.Query("SELECT * FROM users WHERE name = '" + in.Name + "'") // want `SQL query is built from untrusted input`
+}
+
+func jsonDecodeHandler(r *http.Request, db *sql.DB) {
+	var in userInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return
+	}
+	db.Query("SELECT * FROM users WHERE name = '" + in.Name + "'") // want `SQL query is built from untrusted input`
+}
+
+func trustedConfig(db *sql.DB) {
+	var in userInput
+	_ = json.Unmarshal([]byte(`{"Name":"admin"}`), &in)
+	db.Query("SELECT * FROM users WHERE name = '" + in.Name + "'")
 }
 
 func queryFor(r *http.Request) string {

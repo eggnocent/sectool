@@ -77,6 +77,43 @@ func chiHandler(r *http.Request) {
 	os.Open(chi.URLParam(r, "file")) // want `os.Open path is built from untrusted input`
 }
 
+type uploadForm struct {
+	File string
+}
+
+func ginBindHandler(c *gin.Context) {
+	var form uploadForm
+	if err := c.ShouldBind(&form); err != nil {
+		return
+	}
+	os.Open(form.File) // want `os.Open path is built from untrusted input`
+}
+
+func echoBindHandler(c echo.Context) {
+	var form uploadForm
+	if err := c.Bind(&form); err != nil {
+		return
+	}
+	os.Open(form.File) // want `os.Open path is built from untrusted input`
+}
+
+func echoDefaultBinderHandler(c echo.Context) {
+	var form uploadForm
+	var binder echo.DefaultBinder
+	if err := binder.BindQueryParams(c, &form); err != nil {
+		return
+	}
+	os.Open(form.File) // want `os.Open path is built from untrusted input`
+}
+
+func fiberBindHandler(c *fiber.Ctx) {
+	var form uploadForm
+	if err := c.BodyParser(&form); err != nil {
+		return
+	}
+	os.Open(form.File) // want `os.Open path is built from untrusted input`
+}
+
 func zipUpload(r *http.Request, dest string) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
