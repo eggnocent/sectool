@@ -12,22 +12,27 @@ import (
 	"sectool/internal/analysisutil"
 )
 
-// weakCalls maps a package path and function name to the diagnostic message.
-var weakCalls = map[string]map[string]string{
+type finding struct {
+	cwe string
+	msg string
+}
+
+// weakCalls maps a package path and function name to the diagnostic.
+var weakCalls = map[string]map[string]finding{
 	"crypto/md5": {
-		"New": "md5 is a weak hash function; use SHA-256 or stronger (CWE-328)",
-		"Sum": "md5 is a weak hash function; use SHA-256 or stronger (CWE-328)",
+		"New": {cwe: "CWE-328", msg: "md5 is a weak hash function; use SHA-256 or stronger"},
+		"Sum": {cwe: "CWE-328", msg: "md5 is a weak hash function; use SHA-256 or stronger"},
 	},
 	"crypto/sha1": {
-		"New": "sha1 is a weak hash function; use SHA-256 or stronger (CWE-328)",
-		"Sum": "sha1 is a weak hash function; use SHA-256 or stronger (CWE-328)",
+		"New": {cwe: "CWE-328", msg: "sha1 is a weak hash function; use SHA-256 or stronger"},
+		"Sum": {cwe: "CWE-328", msg: "sha1 is a weak hash function; use SHA-256 or stronger"},
 	},
 	"crypto/des": {
-		"NewCipher":          "DES is a broken cipher; use AES-GCM instead (CWE-327)",
-		"NewTripleDESCipher": "3DES is a broken cipher; use AES-GCM instead (CWE-327)",
+		"NewCipher":          {cwe: "CWE-327", msg: "DES is a broken cipher; use AES-GCM instead"},
+		"NewTripleDESCipher": {cwe: "CWE-327", msg: "3DES is a broken cipher; use AES-GCM instead"},
 	},
 	"crypto/rc4": {
-		"NewCipher": "RC4 is a broken stream cipher; use AES-GCM instead (CWE-327)",
+		"NewCipher": {cwe: "CWE-327", msg: "RC4 is a broken stream cipher; use AES-GCM instead"},
 	},
 }
 
@@ -41,6 +46,7 @@ var Analyzer = &analysis.Analyzer{
 
 func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	rep := analysisutil.NewReporter(pass)
 
 	insp.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
@@ -48,8 +54,8 @@ func run(pass *analysis.Pass) (any, error) {
 		if fn == nil || fn.Pkg() == nil {
 			return
 		}
-		if msg, ok := weakCalls[fn.Pkg().Path()][fn.Name()]; ok {
-			pass.Reportf(call.Pos(), "%s", msg)
+		if f, ok := weakCalls[fn.Pkg().Path()][fn.Name()]; ok {
+			rep.Reportf(call.Pos(), f.cwe, "%s", f.msg)
 		}
 	})
 	return nil, nil

@@ -4,23 +4,33 @@ package analysisutil
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
+	"path"
+	"strconv"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 )
 
-// IsNamed reports whether t (after dereferencing a pointer) is the named type
-// pkgPath.name.
-func IsNamed(t types.Type, pkgPath, name string) bool {
+// Named returns the named type t (after dereferencing a pointer), or nil if t
+// is not a named type.
+func Named(t types.Type) *types.Named {
 	if t == nil {
-		return false
+		return nil
 	}
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
 	}
-	n, ok := t.(*types.Named)
-	if !ok {
+	n, _ := t.(*types.Named)
+	return n
+}
+
+// IsNamed reports whether t (after dereferencing a pointer) is the named type
+// pkgPath.name.
+func IsNamed(t types.Type, pkgPath, name string) bool {
+	n := Named(t)
+	if n == nil {
 		return false
 	}
 	obj := n.Obj()
@@ -62,4 +72,30 @@ func IsFunc(fn *types.Func, pkgPath, name string) bool {
 		origin = fn
 	}
 	return origin.Pkg() != nil && origin.Pkg().Path() == pkgPath && origin.Name() == name
+}
+
+// ImportName returns the local name under which importPath is imported in the
+// file containing pos. Dot and blank imports are not usable for generating
+// qualified references and return false.
+func ImportName(pass *analysis.Pass, pos token.Pos, importPath string) (string, bool) {
+	for _, f := range pass.Files {
+		if pos < f.Pos() || pos >= f.End() {
+			continue
+		}
+		for _, imp := range f.Imports {
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err != nil || p != importPath {
+				continue
+			}
+			if imp.Name != nil {
+				if imp.Name.Name == "_" || imp.Name.Name == "." {
+					return "", false
+				}
+				return imp.Name.Name, true
+			}
+			return path.Base(importPath), true
+		}
+		return "", false
+	}
+	return "", false
 }

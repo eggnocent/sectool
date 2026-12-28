@@ -1,0 +1,31 @@
+package fix
+
+import "net/http"
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{ // want `Secure` `HttpOnly` `SameSite`
+		Name:     "session",
+		Value:    "abc",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	http.SetCookie(w, &http.Cookie{ // want `Secure set to false` `HttpOnly set to false` `SameSite=None requires Secure`
+		Name:     "session",
+		Value:    "abc",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteNoneMode,
+	})
+
+	http.SetCookie(w, &http.Cookie{Name: "a", Value: "b", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}) // want `Secure` `HttpOnly` `SameSite`
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session",
+		Value:    "abc",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}

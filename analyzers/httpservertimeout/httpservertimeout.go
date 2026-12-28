@@ -24,19 +24,20 @@ var Analyzer = &analysis.Analyzer{
 
 func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	rep := analysisutil.NewReporter(pass)
 
 	insp.Preorder([]ast.Node{(*ast.CompositeLit)(nil), (*ast.CallExpr)(nil)}, func(n ast.Node) {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
-			checkServerLit(pass, n)
+			checkServerLit(pass, rep, n)
 		case *ast.CallExpr:
-			checkDirectServe(pass, n)
+			checkDirectServe(pass, rep, n)
 		}
 	})
 	return nil, nil
 }
 
-func checkServerLit(pass *analysis.Pass, cl *ast.CompositeLit) {
+func checkServerLit(pass *analysis.Pass, rep *analysisutil.Reporter, cl *ast.CompositeLit) {
 	if !analysisutil.IsNamed(pass.TypesInfo.TypeOf(cl), "net/http", "Server") {
 		return
 	}
@@ -60,11 +61,11 @@ func checkServerLit(pass *analysis.Pass, cl *ast.CompositeLit) {
 		hasTimeout = true
 	}
 	if !hasTimeout {
-		pass.Reportf(cl.Pos(), "http.Server has no ReadHeaderTimeout or ReadTimeout; vulnerable to slowloris (CWE-400)")
+		rep.Reportf(cl.Pos(), "CWE-400", "http.Server has no ReadHeaderTimeout or ReadTimeout; vulnerable to slowloris")
 	}
 }
 
-func checkDirectServe(pass *analysis.Pass, call *ast.CallExpr) {
+func checkDirectServe(pass *analysis.Pass, rep *analysisutil.Reporter, call *ast.CallExpr) {
 	fn := analysisutil.StaticCallee(pass, call)
 	if fn == nil {
 		return
@@ -77,6 +78,6 @@ func checkDirectServe(pass *analysis.Pass, call *ast.CallExpr) {
 	case analysisutil.IsFunc(fn, "net/http", "ListenAndServe"),
 		analysisutil.IsFunc(fn, "net/http", "ListenAndServeTLS"),
 		analysisutil.IsFunc(fn, "net/http", "Serve"):
-		pass.Reportf(call.Pos(), "http.%s uses http.DefaultServer with no timeouts; configure an http.Server with ReadHeaderTimeout (CWE-400)", fn.Name())
+		rep.Reportf(call.Pos(), "CWE-400", "http.%s uses http.DefaultServer with no timeouts; configure an http.Server with ReadHeaderTimeout", fn.Name())
 	}
 }

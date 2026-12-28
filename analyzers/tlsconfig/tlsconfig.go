@@ -32,19 +32,20 @@ var Analyzer = &analysis.Analyzer{
 
 func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	rep := analysisutil.NewReporter(pass)
 
 	insp.Preorder([]ast.Node{(*ast.CompositeLit)(nil), (*ast.AssignStmt)(nil)}, func(n ast.Node) {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
-			checkCompositeLit(pass, n)
+			checkCompositeLit(pass, rep, n)
 		case *ast.AssignStmt:
-			checkAssign(pass, n)
+			checkAssign(pass, rep, n)
 		}
 	})
 	return nil, nil
 }
 
-func checkCompositeLit(pass *analysis.Pass, cl *ast.CompositeLit) {
+func checkCompositeLit(pass *analysis.Pass, rep *analysisutil.Reporter, cl *ast.CompositeLit) {
 	if !analysisutil.IsNamed(pass.TypesInfo.TypeOf(cl), pkgPath, typeName) {
 		return
 	}
@@ -57,11 +58,11 @@ func checkCompositeLit(pass *analysis.Pass, cl *ast.CompositeLit) {
 		if !ok {
 			continue
 		}
-		checkField(pass, key.Name, kv.Value, kv.Pos())
+		checkField(pass, rep, key.Name, kv.Value, kv.Pos())
 	}
 }
 
-func checkAssign(pass *analysis.Pass, as *ast.AssignStmt) {
+func checkAssign(pass *analysis.Pass, rep *analysisutil.Reporter, as *ast.AssignStmt) {
 	for i, lhs := range as.Lhs {
 		sel, ok := lhs.(*ast.SelectorExpr)
 		if !ok {
@@ -80,19 +81,35 @@ func checkAssign(pass *analysis.Pass, as *ast.AssignStmt) {
 		default:
 			continue
 		}
-		checkField(pass, sel.Sel.Name, rhs, sel.Pos())
+		checkField(pass, rep, sel.Sel.Name, rhs, sel.Pos())
 	}
 }
 
-func checkField(pass *analysis.Pass, field string, value ast.Expr, pos token.Pos) {
+func checkField(pass *analysis.Pass, rep *analysisutil.Reporter, field string, value ast.Expr, pos token.Pos) {
 	switch field {
 	case "InsecureSkipVerify":
 		if v, ok := analysisutil.ConstBool(pass, value); ok && v {
-			pass.Reportf(pos, "tls.Config.InsecureSkipVerify disables certificate verification (CWE-295)")
+			rep.Reportf(pos, "CWE-295", "tls.Config.InsecureSkipVerify disables certificate verification")
 		}
 	case "MinVersion":
-		if v, ok := analysisutil.ConstInt(pass, value); ok && v < minSafeTLSVersion {
-			pass.Reportf(pos, "tls.Config.MinVersion is below TLS 1.2 (CWE-327)")
+		v, ok := analysisutil.ConstInt(pass, value)
+		if !ok || v >= minSafeTLSVersion {
+			return
 		}
+		const msg = "tls.Config.MinVersion is below TLS 1.2"
+		alias, ok := analysisutil.ImportName(pass, value.Pos(), pkgPath)
+		if !ok {
+			rep.Reportf(pos, "CWE-327", "%s", msg)
+			return
+		}
+		fix := analysis.SuggestedFix{
+			Message: "Raise MinVersion to TLS 1.2",
+			TextEdits: []analysis.TextEdit{{
+				Pos:     value.Pos(),
+				End:     value.End(),
+				NewText: []byte(alias + ".VersionTLS12"),
+			}},
+		}
+		rep.ReportWithFix(pos, "CWE-327", msg, fix)
 	}
 }
