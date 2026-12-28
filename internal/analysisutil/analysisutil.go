@@ -62,6 +62,29 @@ func StaticCallee(pass *analysis.Pass, call *ast.CallExpr) *types.Func {
 	return typeutil.StaticCallee(pass.TypesInfo, call)
 }
 
+// ReceiverIs reports whether fn is a method whose receiver (after
+// dereferencing a pointer) is the named type pkgPath.name.
+func ReceiverIs(fn *types.Func, pkgPath, name string) bool {
+	if fn == nil {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	return IsNamed(sig.Recv().Type(), pkgPath, name)
+}
+
+// IsPackageFunc reports whether fn is a package-level function rather than a
+// method.
+func IsPackageFunc(fn *types.Func) bool {
+	if fn == nil {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.Recv() == nil
+}
+
 // IsFunc reports whether fn belongs to package pkgPath and has the given name.
 func IsFunc(fn *types.Func, pkgPath, name string) bool {
 	if fn == nil {

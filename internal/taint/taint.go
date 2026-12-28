@@ -453,7 +453,7 @@ func isSourceCall(fn *types.Func) bool {
 	recv := receiverNamed(fn)
 	if pkg == "net/http" && recv == "net/http.Request" {
 		switch name {
-		case "FormValue", "PostFormValue", "PathValue", "Cookie", "FormFile", "MultipartReader":
+		case "FormValue", "PostFormValue", "PathValue", "Cookie", "FormFile", "MultipartReader", "Referer":
 			return true
 		}
 	}

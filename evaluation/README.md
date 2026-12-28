@@ -33,8 +33,9 @@ revision that added this directory.
   the project treats it as accepted design). **FP** means the code does not
   contain the weakness under the rule's definition.
 - Raw diagnostics are in [before.txt](before.txt) and [after.txt](after.txt),
-  with paths relative to the reproduction workspace. Machine-readable counts
-  are in [results.json](results.json).
+  with paths relative to the reproduction workspace; the current rules'
+  diagnostics are in [after-rules.txt](after-rules.txt). Machine-readable
+  counts are in [results.json](results.json).
 
 ## Results
 
@@ -104,6 +105,29 @@ scanned again with `-test=false ./...`. The result was unchanged: 4 findings,
 all 4 TP for the Gin timeout rule, with no new findings in the other six
 repositories.
 
+### Re-run after open redirect and fail-open rules
+
+After adding the `openredirect` (CWE-601) and `failopen` (CWE-755) analyzers,
+the same pinned repositories were scanned again with `-test=false ./...`.
+There were 5 findings, all 5 TP (precision 100%):
+
+| Repository | Ref | Findings | TP | FP |
+| --- | --- | ---: | ---: | ---: |
+| `gin-gonic/gin` | v1.10.1 | 5 | 5 | 0 |
+| all other six repositories | pinned above | 0 | 0 | 0 |
+| **Total** | | **5** | **5** | **0** |
+
+The added finding is `gin/gin.go:741` (`http.Redirect` in
+`redirectRequest`), which matches [CVE-2026-160081][cve-2026-160081]: in Gin
+1.9.0 through 1.12.0, a crafted `X-Forwarded-Prefix` header can leave the
+trailing-slash redirect target starting with `//`, producing a
+protocol-relative `Location` header and an open redirect. The pinned v1.10.1
+is vulnerable; the finding is a true positive. `failopen` produced no findings
+on the seven repositories. Raw diagnostics are in
+[after-rules.txt](after-rules.txt).
+
+[cve-2026-160081]: https://www.cve.org/CVERecord?id=CVE-2026-160081
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the
@@ -119,11 +143,12 @@ Use `-test=false` in CI or suppression comments for intentional test fixtures.
 ## Caveats
 
 - This is a small sample (seven repositories) and measures precision of the
-  findings that were produced, not recall. None of these repositories contains
-  a known exploitable request-to-sink vulnerability in production code, so the
-  100% after-precision mainly demonstrates that the false-positive source was
-  removed without breaking the analyzer rules; positive detection is covered by
-  the `analysistest` fixtures.
+  findings that were produced, not recall. Apart from CVE-2026-160081 in the
+  pinned Gin version, none of these repositories contains a known exploitable
+  request-to-sink vulnerability in production code, so the 100% after-precision
+  mainly demonstrates that the false-positive source was removed without
+  breaking the analyzer rules; positive detection is covered by the
+  `analysistest` fixtures.
 - Interprocedural propagation is limited to static calls within one package.
   Taint does not flow through interface dispatch, closures across function
   boundaries, or helper return values, so some real flows are missed.

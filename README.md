@@ -16,10 +16,12 @@ a `go vet` tool.
 | `cookiedefaults` | `http.SetCookie` calls with a literal cookie missing `Secure`, `HttpOnly`, or a non-default `SameSite` | CWE-614, CWE-1004, CWE-1275 |
 | `weakcrypto` | Calls to `md5`, `sha1`, `des`/3DES, and `rc4` from the standard library | CWE-327, CWE-328 |
 | `httpservertimeout` | `http.Server` literals with no read timeout, and direct `http.ListenAndServe` / `ListenAndServeTLS` / `Serve` calls | CWE-400 |
+| `failopen` | `http.Error` calls in handlers that continue executing and using the response writer without returning | CWE-755 |
 | `sqlinject` | `database/sql` queries built from untrusted input (SSA taint analysis) | CWE-89 |
 | `cmdinject` | `os/exec` calls with an untrusted executable, or untrusted arguments to a shell interpreter | CWE-78 |
 | `pathtraversal` | `os`/`io/ioutil` file operations, `http.ServeFile`/`ServeFileFS`, `zip.OpenReader`, and archive extraction (Zip Slip) paths built from untrusted input | CWE-22 |
 | `ssrf` | `net/http` requests (`Get`, `NewRequest`, `http.Client.Get`, ...) to a URL built from untrusted input | CWE-918 |
+| `openredirect` | `http.Redirect`, `Location` header writes, and Gin/Echo/Fiber redirects whose target is built from untrusted input without a fixed origin or path prefix | CWE-601 |
 
 All diagnostics include the relevant CWE identifier. Rules only report when the
 value is statically known (constants, composite literals); non-constant values
@@ -27,12 +29,12 @@ are assumed safe to keep false positives low.
 
 ### Taint analysis
 
-`sqlinject`, `cmdinject`, `pathtraversal`, and `ssrf` use a small taint
-analysis over Go SSA (see `internal/taint`). Untrusted sources are incoming
-`*http.Request` objects and their data (fields such as `URL`, `Header`,
+`sqlinject`, `cmdinject`, `pathtraversal`, `ssrf`, and `openredirect` use a
+small taint analysis over Go SSA (see `internal/taint`). Untrusted sources are
+incoming `*http.Request` objects and their data (fields such as `URL`, `Header`,
 `Body`, `MultipartForm`, and methods such as `FormValue`, `PostFormValue`,
-`FormFile`, `PathValue`, `Cookie`, `Header.Get`, `URL.Query`), plus request
-accessors on popular Go web frameworks:
+`FormFile`, `PathValue`, `Cookie`, `Header.Get`, `URL.Query`, `Referer`), plus
+request accessors on popular Go web frameworks:
 
 - Gin (`*gin.Context`): `Query`, `Param`, `GetHeader`, `FormFile`, `GetRawData`, ...
 - Echo (`echo.Context`): `QueryParam`, `Param`, `FormValue`, `Request`, ...
@@ -57,9 +59,21 @@ is not flagged as command injection. Since `path/filepath.Base` is not a taint
 propagator, wrapping a path with it stops the taint (e.g.
 `os.Open(filepath.Join(base, filepath.Base(name)))` is not flagged).
 
+`openredirect` treats a target as safe only when it starts with a constant
+prefix that fixes the origin or a non-empty path on the same site, such as
+`/items/` + id, `fmt.Sprintf("/items/%s", id)`, or
+`https://example.com/search?q=` + q. Raw request parameters, `https://` +
+`r.Host`, and `"/"` + parameter are reported because they can produce a
+protocol-relative or external redirect.
+
+`failopen` uses SSA control flow to find direct `http.Error` calls in functions
+with an `http.ResponseWriter` parameter when execution can reach another use of
+that writer without first returning, panicking, or exiting.
+
 See [`evaluation/README.md`](evaluation/README.md) for the precision
 evaluation on seven popular repositories (67 findings / 6.0% precision before
-the request-scoped taint model, 4 findings / 100% precision after).
+the request-scoped taint model; 5 findings / 100% precision with the current
+rules, including CVE-2026-160081 in the pinned Gin version).
 
 ## Suppressing findings
 
@@ -189,6 +203,7 @@ with pinned repositories and a reproduction script.
       (`.pre-commit-hooks.yaml`)
 - [x] Framework request sources (Gin, Echo, Fiber, Chi) and archive extraction
       taint for Zip Slip (CWE-22)
+- [x] Open redirect (CWE-601) and fail-open error handling (CWE-755) rules
 
 ## Limitations
 
@@ -206,3 +221,12 @@ with pinned repositories and a reproduction script.
   functions such as `html.EscapeString`) are treated as clearing taint, which
   can cause false negatives. Conversions to non-string types (e.g.
   `strconv.Atoi`) also clear taint.
+- `openredirect` recognizes constant prefixes in concatenations and `fmt.Sprintf`
+  / `fmt.Sprint`; validation or allowlist checks implemented in helper
+  functions are not understood. Redirect sinks in frameworks other than
+  Gin/Echo/Fiber are only reported when they reach `http.Redirect` or a
+  `Location` header write.
+- `failopen` only checks direct `http.Error` calls in functions taking an
+  `http.ResponseWriter` parameter. Framework-specific error helpers, and
+  missing returns where the handler continues without using the writer again,
+  are not reported.

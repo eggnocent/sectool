@@ -9,7 +9,9 @@ import (
 
 	"github.com/eggnocent/sectool/analyzers/cmdinject"
 	"github.com/eggnocent/sectool/analyzers/cookiedefaults"
+	"github.com/eggnocent/sectool/analyzers/failopen"
 	"github.com/eggnocent/sectool/analyzers/httpservertimeout"
+	"github.com/eggnocent/sectool/analyzers/openredirect"
 	"github.com/eggnocent/sectool/analyzers/pathtraversal"
 	"github.com/eggnocent/sectool/analyzers/sqlinject"
 	"github.com/eggnocent/sectool/analyzers/ssrf"
@@ -24,7 +26,9 @@ func main() {
 	multichecker.Main(
 		cmdinject.Analyzer,
 		cookiedefaults.Analyzer,
+		failopen.Analyzer,
 		httpservertimeout.Analyzer,
+		openredirect.Analyzer,
 		pathtraversal.Analyzer,
 		sqlinject.Analyzer,
 		ssrf.Analyzer,
