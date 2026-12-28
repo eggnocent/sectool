@@ -302,7 +302,7 @@ func isSourceField(t types.Type, field string) bool {
 	switch {
 	case analysisutil.IsNamed(t, "net/http", "Request"):
 		switch field {
-		case "Body", "RequestURI", "Form", "PostForm":
+		case "Body", "RequestURI", "Form", "PostForm", "URL", "Host":
 			return true
 		}
 	case analysisutil.IsNamed(t, "net/url", "URL"):

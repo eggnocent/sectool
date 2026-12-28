@@ -18,6 +18,8 @@ a `go vet` tool.
 | `httpservertimeout` | `http.Server` literals with no read timeout, and direct `http.ListenAndServe` / `ListenAndServeTLS` / `Serve` calls | CWE-400 |
 | `sqlinject` | `database/sql` queries built from untrusted input (SSA taint analysis) | CWE-89 |
 | `cmdinject` | `os/exec` calls with an untrusted executable, or untrusted arguments to a shell interpreter | CWE-78 |
+| `pathtraversal` | `os` file operations and `http.ServeFile` with a path built from untrusted input | CWE-22 |
+| `ssrf` | `net/http` requests (`Get`, `NewRequest`, `http.Client.Get`, ...) to a URL built from untrusted input | CWE-918 |
 
 All diagnostics include the relevant CWE identifier. Rules only report when the
 value is statically known (constants, composite literals); non-constant values
@@ -25,15 +27,18 @@ are assumed safe to keep false positives low.
 
 ### Taint analysis
 
-`sqlinject` and `cmdinject` use a small intraprocedural taint analysis over Go
-SSA (see `internal/taint`). Untrusted sources are function parameters,
-`http.Request` data (`FormValue`, `PostFormValue`, `Header.Get`, `URL.Query`,
-`Body`, ...), `flag.Arg`/`flag.Args`, and `os.Args`. Taint flows through string
-operations, formatting (`fmt.Sprintf`), builders (`strings.Builder`,
-`bytes.Buffer`), and common conversions. It does not follow values across
-function calls, so sanitizers implemented as helper functions are not
-recognized. Passing untrusted arguments to a fixed, non-shell program is not
-flagged as command injection.
+`sqlinject`, `cmdinject`, `pathtraversal`, and `ssrf` use a small
+intraprocedural taint analysis over Go SSA (see `internal/taint`). Untrusted
+sources are function parameters, `http.Request` data (`FormValue`,
+`PostFormValue`, `Header.Get`, `URL.Query`, `Body`, `URL`, ...),
+`flag.Arg`/`flag.Args`, and `os.Args`. Taint flows through string operations,
+formatting (`fmt.Sprintf`), builders (`strings.Builder`, `bytes.Buffer`), path
+joining, and common conversions. It does not follow values across function
+calls, so sanitizers implemented as helper functions are not recognized.
+Passing untrusted arguments to a fixed, non-shell program is not flagged as
+command injection. Since `path/filepath.Base` is not a taint propagator,
+wrapping a path with it stops the taint (e.g.
+`os.Open(filepath.Join(base, filepath.Base(name)))` is not flagged).
 
 ## Suppressing findings
 
@@ -70,6 +75,9 @@ go build -o sectool ./cmd/sectool
 
 # As a go vet tool:
 go vet -vettool=$(pwd)/sectool ./...
+
+# SARIF 2.1.0 for GitHub code scanning (exits 0 when only findings remain):
+./sectool sarif ./... > sectool.sarif
 ```
 
 Example output:
@@ -78,6 +86,22 @@ Example output:
 $ ./sectool ./...
 internal/server/server.go:42:2: tls.Config.InsecureSkipVerify disables certificate verification (CWE-295)
 internal/http/handler.go:18:2: http.Cookie is missing the HttpOnly attribute (CWE-1004)
+internal/http/handler.go:24:12: os.ReadFile path is built from untrusted input; validate or sanitize it ... (CWE-22)
+```
+
+### SARIF and GitHub code scanning
+
+`sectool sarif ./...` runs every analyzer in JSON mode and converts the result
+to a SARIF 2.1.0 log. Each rule is identified as `<analyzer>/<cwe>` (for
+example `sqlinject/CWE-89`), with CWE links and `security` tags, relative file
+paths, and 1-based regions. Findings are emitted as `error` results. A typical
+workflow step:
+
+```yaml
+- run: go run ./cmd/sectool sarif ./... > sectool.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: sectool.sarif
 ```
 
 ## Development
@@ -95,20 +119,21 @@ go build ./cmd/sectool
 Each analyzer lives under `analyzers/<name>/` with table-driven
 `analysistest` fixtures in `testdata/src/a/`. Analyzers that offer autofixes
 also have golden-file tests in `testdata/src/fix/`. Shared helpers live in
-`internal/analysisutil/` and the taint engine in `internal/taint/`.
+`internal/analysisutil/`, the taint engine in `internal/taint/`, and the SARIF
+converter in `internal/sarif/`. CI runs `go test`, `go vet`, and a build (see
+`.github/workflows/ci.yml`).
 
 ## Roadmap
 
-- [x] SSA-based intraprocedural taint analysis for SQL injection (CWE-89) and
-      command injection (CWE-78)
-- [ ] Taint rules for path traversal (CWE-22) and SSRF (CWE-918)
+- [x] SSA-based intraprocedural taint analysis for SQL injection (CWE-89),
+      command injection (CWE-78), path traversal (CWE-22), and SSRF (CWE-918)
 - [x] `SuggestedFix` autofixes where semantics are preserved (`tlsconfig`,
       `cookiedefaults`)
 - [x] Suppression comments (`//sectool:ignore CWE-328 -- reason`)
-- [ ] SARIF output for GitHub code scanning
+- [x] SARIF output for GitHub code scanning (`sectool sarif ./...`)
 - [ ] Evaluation against popular open-source Go repositories (precision / false
       positive rate)
-- [ ] GitHub Action and pre-commit hook
+- [ ] Publish a GitHub Action and pre-commit hook
 
 ## Limitations
 
