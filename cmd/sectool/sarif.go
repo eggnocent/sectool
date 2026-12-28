@@ -42,7 +42,7 @@ func runSarif(args []string) int {
 	if err != nil {
 		wd = ""
 	}
-	log, err := sarif.Convert(stdout.Bytes(), wd)
+	log, err := sarif.ConvertWithVersion(stdout.Bytes(), wd, version)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sectool sarif:", err)
 		return 1

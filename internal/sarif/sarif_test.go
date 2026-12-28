@@ -113,6 +113,23 @@ func TestConvert(t *testing.T) {
 	}
 }
 
+func TestConvertWithVersion(t *testing.T) {
+	log, err := ConvertWithVersion([]byte(`{}`), "", "v1.2.3")
+	if err != nil {
+		t.Fatalf("ConvertWithVersion: %v", err)
+	}
+	if got := log.Runs[0].Tool.Driver.SemanticVersion; got != "v1.2.3" {
+		t.Errorf("SemanticVersion = %q, want v1.2.3", got)
+	}
+	log, err = ConvertWithVersion([]byte(`{}`), "", "")
+	if err != nil {
+		t.Fatalf("ConvertWithVersion empty: %v", err)
+	}
+	if got := log.Runs[0].Tool.Driver.SemanticVersion; got != DefaultVersion {
+		t.Errorf("SemanticVersion = %q, want %q", got, DefaultVersion)
+	}
+}
+
 func TestConvertRuleDescriptions(t *testing.T) {
 	input := `{"pkg": {
 		"openredirect": [{"posn": "/w/a.go:1:1", "end": "/w/a.go:1:1", "message": "redirect (CWE-601)"}],

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -14,6 +15,31 @@ import (
 // suppresses diagnostics whose CWE is listed.
 type suppression struct {
 	cwes map[string]bool
+}
+
+// Filter decides whether a diagnostic should be dropped by project-level
+// configuration such as path exclusions or a baseline. It receives the final
+// message (including the CWE suffix) and runs after inline suppressions.
+type Filter func(pass *analysis.Pass, pos token.Pos, cwe, msg string) bool
+
+var (
+	filterMu     sync.RWMutex
+	activeFilter Filter
+)
+
+// SetFilter installs a diagnostic filter for all reporters in the process. It
+// must be called before analyzers run. Passing nil removes the filter.
+func SetFilter(f Filter) {
+	filterMu.Lock()
+	activeFilter = f
+	filterMu.Unlock()
+}
+
+func filtered(pass *analysis.Pass, pos token.Pos, cwe, msg string) bool {
+	filterMu.RLock()
+	f := activeFilter
+	filterMu.RUnlock()
+	return f != nil && f(pass, pos, cwe, msg)
 }
 
 // Reporter reports diagnostics while honoring //sectool:ignore directives.
@@ -119,6 +145,9 @@ func (r *Reporter) report(pos token.Pos, cwe, msg string, fix *analysis.Suggeste
 	}
 	if cwe != "" && !strings.Contains(msg, cwe) {
 		msg += " (" + cwe + ")"
+	}
+	if filtered(r.pass, pos, cwe, msg) {
+		return false
 	}
 	d := analysis.Diagnostic{Pos: pos, Category: "security", Message: msg}
 	if fix != nil {

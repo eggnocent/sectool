@@ -23,9 +23,10 @@ a `go vet` tool.
 | `ssrf` | `net/http` requests (`Get`, `NewRequest`, `http.Client.Get`, ...) to a URL built from untrusted input | CWE-918 |
 | `openredirect` | `http.Redirect`, `Location` header writes, and Gin/Echo/Fiber redirects whose target is built from untrusted input without a fixed origin or path prefix | CWE-601 |
 
-All diagnostics include the relevant CWE identifier. Rules only report when the
-value is statically known (constants, composite literals); non-constant values
-are assumed safe to keep false positives low.
+All diagnostics include the relevant CWE identifier. Rules other than the
+SSA-based taint rules only report when the value is statically known
+(constants, composite literals); non-constant values are assumed safe to keep
+false positives low.
 
 ### Taint analysis
 
@@ -111,6 +112,50 @@ hash := md5.New() // sectool:ignore CWE-328 -- non-security checksum
 Listing no CWE ignores every diagnostic on the line; listing CWEs only ignores
 those. Suppression comments are honored by all analyzers.
 
+## Configuration and baseline
+
+`sectool` reads `.sectool.json` from the working directory when present, or a
+file given with `-config path`:
+
+```json
+{
+  "disable": ["weakcrypto"],
+  "exclude": ["**/vendor/**", "**/testdata/**", "**/*.gen.go"],
+  "baseline": ".sectool-baseline.json",
+  "sanitizers": {
+    "path": ["example.com/app/safe.CleanFilename"],
+    "redirect": ["example.com/app/safe.SafeRedirect"]
+  }
+}
+```
+
+- `disable` disables analyzers by name (the names in the Rules table); unknown
+  names are an error.
+- `exclude` skips diagnostics in files matching the glob, relative to the
+  working directory. `**` crosses directories; `*` and `?` stay within one path
+  segment.
+- `baseline` points to a baseline file (relative to the config file); the
+  `-baseline path` flag overrides it.
+- `sanitizers` registers custom per-sink sanitizers. Keys are `path`,
+  `command`, `sql`, `redirect`, or `ssrf`; values are fully qualified function
+  or method names under their package import path (`import/path.Func`).
+  Registered functions clear only the listed sink's taint, like the built-in
+  sanitizers.
+
+To allow gradual adoption, record existing findings in a baseline and fail CI
+only on new ones:
+
+```bash
+./sectool baseline -test=false ./...          # writes .sectool-baseline.json
+./sectool baseline -o baseline.json ./...     # custom path
+./sectool -baseline .sectool-baseline.json -test=false ./...
+```
+
+A baseline entry is keyed by relative file path, diagnostic message, and a
+hash of the trimmed source line, so line shifts do not invalidate entries while
+changing the flagged line does. Duplicate entries are consumed one diagnostic
+at a time. Run from the repository root so relative paths stay stable.
+
 ## Autofix
 
 `tlsconfig` (`MinVersion` below TLS 1.2) and `cookiedefaults` attach
@@ -129,12 +174,18 @@ go build -o sectool ./cmd/sectool
 # Standalone on the current module:
 ./sectool ./...
 
+# Query the tool version (set by release builds):
+./sectool version
+
 # As a go vet tool:
 go vet -vettool=$(pwd)/sectool ./...
 
 # SARIF 2.1.0 for GitHub code scanning (exits 0 when only findings remain):
 ./sectool sarif ./... > sectool.sarif
 ```
+
+Prebuilt binaries for Linux, macOS, and Windows (`amd64` and `arm64`) are
+attached to tagged releases on GitHub.
 
 Example output:
 
@@ -205,10 +256,13 @@ go build ./cmd/sectool
 Each analyzer lives under `analyzers/<name>/` with table-driven
 `analysistest` fixtures in `testdata/src/a/`. Analyzers that offer autofixes
 also have golden-file tests in `testdata/src/fix/`. Shared helpers live in
-`internal/analysisutil/`, the taint engine in `internal/taint/`, and the SARIF
-converter in `internal/sarif/`. CI checks formatting, runs `go test -race`,
-`go vet`, and a build (see `.github/workflows/ci.yml`). The precision evaluation
-lives in `evaluation/` with pinned repositories and a reproduction script.
+`internal/analysisutil/`, the taint engine in `internal/taint/`, the project
+config in `internal/config/`, the baseline format in `internal/baseline/`, and
+the SARIF converter in `internal/sarif/`. CI checks formatting, runs
+`go test -race`, `go vet`, and a build (see `.github/workflows/ci.yml`); tagged
+releases build versioned binaries (see `.github/workflows/release.yml`). The
+precision evaluation lives in `evaluation/` with pinned repositories and a
+reproduction script.
 
 ## Roadmap
 
@@ -229,6 +283,11 @@ lives in `evaluation/` with pinned repositories and a reproduction script.
       per-sink sanitizers
 - [x] Struct-binding sources for JSON/XML/YAML decoders and Gin/Echo/Fiber
       request binders
+- [x] Project config (`.sectool.json`) with analyzer disabling, exclude globs,
+      and custom per-sink sanitizers
+- [x] Baseline files to suppress existing findings while reporting new ones
+- [x] Versioned release binaries (`sectool version`, tag-triggered release
+      workflow)
 
 ## Limitations
 
@@ -247,9 +306,10 @@ lives in `evaluation/` with pinned repositories and a reproduction script.
   sources, but framework-specific sinks and wrappers are not matched unless
   they call through to the standard library.
 - Sanitizer recognition is an explicit per-sink list (`filepath.Base` for paths;
-  `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects). Custom
-  validation, allowlist checks, and other library sanitizers are not
-  recognized. Calls outside the propagator list still stop taint by default,
+  `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects), plus
+  project-registered sanitizers from `.sectool.json`. Custom validation and
+  allowlist checks are not inferred automatically and must be configured
+  explicitly. Calls outside the propagator list still stop taint by default,
   which can cause false negatives, and conversions to non-string types (e.g.
   `strconv.Atoi`) also clear taint.
 - `openredirect` recognizes constant prefixes in concatenations, `fmt.Sprintf`

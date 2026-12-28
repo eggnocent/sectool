@@ -19,10 +19,12 @@
 package taint
 
 import (
+	"fmt"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -587,6 +589,35 @@ func sanitizerMask(fn *types.Func) Sink {
 		return 0
 	}
 	return sanitizers[fn.Pkg().Path()+"."+fn.Name()]
+}
+
+// ConfigureSanitizers registers project-specific sanitizers. Keys are sink
+// names ("path", "command", "sql", "redirect", "ssrf") and values are fully
+// qualified function names ("import/path.Function"). It must be called before
+// analyzers run.
+func ConfigureSanitizers(extra map[string][]string) error {
+	sinkByName := map[string]Sink{
+		"path":     SinkPath,
+		"command":  SinkCommand,
+		"sql":      SinkSQL,
+		"redirect": SinkRedirect,
+		"ssrf":     SinkSSRF,
+	}
+	for name, funcs := range extra {
+		sink, ok := sinkByName[strings.ToLower(strings.TrimSpace(name))]
+		if !ok {
+			return fmt.Errorf("unknown sanitizer sink %q (want path, command, sql, redirect, or ssrf)", name)
+		}
+		for _, fn := range funcs {
+			fn = strings.TrimSpace(fn)
+			dot := strings.LastIndexByte(fn, '.')
+			if dot <= 0 || dot == len(fn)-1 {
+				return fmt.Errorf("invalid sanitizer function %q for sink %q (want import/path.Function)", fn, name)
+			}
+			sanitizers[fn] |= sink
+		}
+	}
+	return nil
 }
 
 // unmarshalFuncs maps package-level decoding functions to the argument index

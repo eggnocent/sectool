@@ -15,6 +15,9 @@ import (
 const (
 	Schema  = "https://json.schemastore.org/sarif-2.1.0.json"
 	Version = "2.1.0"
+
+	// DefaultVersion is reported when no explicit tool version is given.
+	DefaultVersion = "0.1.0"
 )
 
 // Log is a SARIF log file.
@@ -119,6 +122,14 @@ type analyzerError struct {
 // baseDir is the directory relative to which artifact URIs are reported; files
 // outside baseDir keep their absolute path.
 func Convert(data []byte, baseDir string) (*Log, error) {
+	return ConvertWithVersion(data, baseDir, DefaultVersion)
+}
+
+// ConvertWithVersion is Convert with an explicit tool semantic version.
+func ConvertWithVersion(data []byte, baseDir, version string) (*Log, error) {
+	if version == "" {
+		version = DefaultVersion
+	}
 	var tree map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(data, &tree); err != nil {
 		return nil, fmt.Errorf("decode analysis JSON: %w", err)
@@ -245,7 +256,7 @@ func Convert(data []byte, baseDir string) (*Log, error) {
 		Runs: []Run{{
 			Tool: Tool{Driver: Driver{
 				Name:            "sectool",
-				SemanticVersion: "0.1.0",
+				SemanticVersion: version,
 				Rules:           ruleList,
 			}},
 			Results: results,

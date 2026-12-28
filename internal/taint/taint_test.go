@@ -12,29 +12,52 @@ import (
 	"github.com/eggnocent/sectool/internal/taint"
 )
 
-var testAnalyzer = &analysis.Analyzer{
-	Name:     "taintflowtest",
-	Doc:      "test harness for the shared taint engine",
-	Requires: []*analysis.Analyzer{taint.Analyzer},
-	Run: func(pass *analysis.Pass) (any, error) {
-		report := func(sink taint.Sink, name string) {
-			taint.Check(pass, sink, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
-				if fn.Pkg() == nil || fn.Pkg().Name() != "flow" || fn.Name() != name {
-					return
-				}
-				args := taint.ExplicitArgs(c)
-				if len(args) > 0 && tainted(args[0]) {
-					pass.Reportf(pos, "tainted %s", name)
-				}
-			})
-		}
-		report(taint.SinkPath, "sinkPath")
-		report(taint.SinkSQL, "sinkSQL")
-		report(taint.SinkRedirect, "sinkRedirect")
-		return nil, nil
-	},
+func newTestAnalyzer(pkgName string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name:     "taintflowtest",
+		Doc:      "test harness for the shared taint engine",
+		Requires: []*analysis.Analyzer{taint.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			report := func(sink taint.Sink, name string) {
+				taint.Check(pass, sink, func(c *ssa.CallCommon, fn *types.Func, tainted func(ssa.Value) bool, pos token.Pos) {
+					if fn.Pkg() == nil || fn.Pkg().Name() != pkgName || fn.Name() != name {
+						return
+					}
+					args := taint.ExplicitArgs(c)
+					if len(args) > 0 && tainted(args[0]) {
+						pass.Reportf(pos, "tainted %s", name)
+					}
+				})
+			}
+			report(taint.SinkPath, "sinkPath")
+			report(taint.SinkSQL, "sinkSQL")
+			report(taint.SinkRedirect, "sinkRedirect")
+			return nil, nil
+		},
+	}
 }
 
 func TestTaintEngine(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), testAnalyzer, "flow")
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("flow"), "flow")
+}
+
+func TestConfigureSanitizers(t *testing.T) {
+	if err := taint.ConfigureSanitizers(map[string][]string{
+		"path":     {"custom.safeName"},
+		"redirect": {"custom.safeRedirect"},
+	}); err != nil {
+		t.Fatalf("ConfigureSanitizers: %v", err)
+	}
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("custom"), "custom")
+}
+
+func TestConfigureSanitizersRejectsBadInput(t *testing.T) {
+	if err := taint.ConfigureSanitizers(map[string][]string{"bogus": {"pkg.F"}}); err == nil {
+		t.Error("expected error for unknown sink")
+	}
+	for _, fn := range []string{"", "missingdot", "pkg."} {
+		if err := taint.ConfigureSanitizers(map[string][]string{"path": {fn}}); err == nil {
+			t.Errorf("expected error for function %q", fn)
+		}
+	}
 }
