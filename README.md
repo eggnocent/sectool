@@ -50,15 +50,20 @@ strings, requests, or `url.Values`. Archive readers (`archive/zip`,
 entry names from an attacker-supplied archive reach filesystem sinks (Zip
 Slip).
 
-Taint propagates within a function and across static calls to functions in the
-same package until a fixed point is reached: arguments flow into callee
+Taint propagates within a function and across function calls using per-sink
+flow summaries until a fixed point is reached: arguments flow into callee
 parameters (including method receivers) and callee return values flow back to
 call sites, including individual results of multi-value returns and recursive
-helpers. Function parameters are therefore not untrusted by themselves: a path
-library helper stays quiet unless a caller passes request-derived data.
-`os.Args` and `flag` values are not treated as untrusted by default. Passing
-untrusted arguments to a fixed, non-shell program is not flagged as command
-injection.
+helpers. Summaries of exported functions and methods are exported as
+`go/analysis` facts, so taint and per-sink sanitizers also flow across package
+boundaries (for example, an HTTP helper in package `handler` calling a helper
+package that applies `filepath.Base`). Interface calls are resolved to the
+concrete method when the dynamic type is visible in SSA (`MakeInterface`,
+`TypeAssert`, or a `Phi` of those); unresolved interface dispatch stops taint.
+Function parameters are therefore not untrusted by themselves: a path library
+helper stays quiet unless a caller passes request-derived data. `os.Args` and
+`flag` values are not treated as untrusted by default. Passing untrusted
+arguments to a fixed, non-shell program is not flagged as command injection.
 
 Sanitization is explicit and per sink: `path/filepath.Base` clears taint for
 path traversal but not for SQL or command injection; `net/url.QueryEscape` and
@@ -79,6 +84,16 @@ methods, Echo's `Bind` and `DefaultBinder` methods, and Fiber's `BodyParser` /
 struct unconditionally because request data is attacker-controlled. Values
 loaded from a bound struct's fields carry that taint into sinks. The model is
 field-insensitive: binding taints every field of the destination struct.
+
+Validation guards recognized as dominating branches before a sink clear taint
+at that sink only: constant string allowlists (`if x != "safe" { return }`),
+map-membership checks (`if allowed[x] { ... }` or an `ok` check that returns
+on a missing key), `slices.Contains(allow, x)`, `x == filepath.Base(x)` (path sink
+only), and redirect prefixes (`strings.HasPrefix(x, "/items/")`, or
+`HasPrefix(x, "/")` together with rejecting `//` and `/\`). Composed values
+such as `filepath.Join("/srv", x)` or string concatenation are cleared when
+every tainted operand is guarded. Negative checks such as
+`strings.Contains(x, "'")` are not treated as sanitizers.
 
 `openredirect` treats a target as safe only when it starts with a constant
 prefix that fixes the origin or a non-empty path on the same site, such as
@@ -288,14 +303,20 @@ reproduction script.
 - [x] Baseline files to suppress existing findings while reporting new ones
 - [x] Versioned release binaries (`sectool version`, tag-triggered release
       workflow)
+- [x] Cross-package taint summaries (analysis facts) and concrete interface
+      dispatch
+- [x] Validation guard recognition (allowlists, map/`slices.Contains`,
+      `filepath.Base` equality, redirect prefixes)
 
 ## Limitations
 
-- Interprocedural taint propagation is limited to static calls within the same
-  package. Arguments flow into callee parameters and return values flow back to
-  call sites, but interface dispatch, closures escaping across function
-  boundaries, and writes through pointer parameters back to callers (including
-  binding into a caller-owned struct inside a helper) are not modeled.
+- Interprocedural taint propagation uses summaries for same-package functions
+  and exported facts from other packages. Interface dispatch is resolved only
+  when the dynamic concrete type is visible in SSA; interfaces returned from
+  functions, stored in fields, or passed as interface parameters are not
+  resolved. Writes through pointer parameters back to callers (including
+  binding into a caller-owned struct inside a helper), closures escaping across
+  function boundaries, and generic type parameters are not modeled.
 - Taint sources are limited to `net/http` request data, the Gin, Echo, Fiber,
   and Chi accessors listed above, and the struct-binding APIs listed above;
   CLI arguments, environment variables, other frameworks, other binder
@@ -307,16 +328,17 @@ reproduction script.
   they call through to the standard library.
 - Sanitizer recognition is an explicit per-sink list (`filepath.Base` for paths;
   `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects), plus
-  project-registered sanitizers from `.sectool.json`. Custom validation and
-  allowlist checks are not inferred automatically and must be configured
-  explicitly. Calls outside the propagator list still stop taint by default,
-  which can cause false negatives, and conversions to non-string types (e.g.
-  `strconv.Atoi`) also clear taint.
+  project-registered sanitizers from `.sectool.json`. Validation guards cover
+  the patterns listed above; other custom validation and allowlist checks
+  must still be configured explicitly or written with a recognized guard.
+  Allowlist maps and slices are assumed to contain trusted entries. Calls
+  outside the propagator and summary models stop taint by default, which can
+  cause false negatives, and numeric/boolean conversions (e.g. `strconv.Atoi`)
+  clear taint.
 - `openredirect` recognizes constant prefixes in concatenations, `fmt.Sprintf`
-  / `fmt.Sprint`, and same-package helper return values; validation or allowlist
-  checks implemented in branches are not understood. Redirect sinks in
-  frameworks other than Gin/Echo/Fiber are only reported when they reach
-  `http.Redirect` or a `Location` header write.
+  / `fmt.Sprint`, same-package helper return values, and recognized dominating
+  prefix guards. Redirect sinks in frameworks other than Gin/Echo/Fiber are
+  only reported when they reach `http.Redirect` or a `Location` header write.
 - `failopen` only checks direct `http.Error` calls in functions taking an
   `http.ResponseWriter` parameter. Framework-specific error helpers, and
   missing returns where the handler continues without using the writer again,

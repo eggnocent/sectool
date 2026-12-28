@@ -129,3 +129,24 @@ func boundYAML(r *http.Request) {
 	_ = yaml.NewDecoder(r.Body).Decode(&q)
 	sinkPath(q.Name) // want `tainted sinkPath`
 }
+
+type cleaner interface {
+	Clean(string) string
+}
+
+type baseCleaner struct{}
+
+func (baseCleaner) Clean(s string) string { return filepath.Base(s) }
+
+type identityCleaner struct{}
+
+func (identityCleaner) Clean(s string) string { return s }
+
+func interfaces(r *http.Request) {
+	var c cleaner = baseCleaner{}
+	sinkPath(c.Clean(r.FormValue("p")))
+	sinkSQL(c.Clean(r.FormValue("q"))) // want `tainted sinkSQL`
+
+	var i cleaner = identityCleaner{}
+	sinkPath(i.Clean(r.FormValue("p"))) // want `tainted sinkPath`
+}

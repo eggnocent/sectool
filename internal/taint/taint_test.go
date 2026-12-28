@@ -41,6 +41,14 @@ func TestTaintEngine(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("flow"), "flow")
 }
 
+func TestCrossPackageTaint(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("crosspkg"), "crosspkg")
+}
+
+func TestValidationGuards(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("guard"), "guard")
+}
+
 func TestConfigureSanitizers(t *testing.T) {
 	if err := taint.ConfigureSanitizers(map[string][]string{
 		"path":     {"custom.safeName"},

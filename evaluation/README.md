@@ -152,6 +152,16 @@ Echo, and Fiber request binders. The same pinned repositories were scanned
 again with `-test=false ./...`. The result was unchanged: 5 findings, all 5 TP
 (precision 100%), with no new findings.
 
+### Re-run after cross-package summaries, interface dispatch, and guards
+
+Function summaries are now exported as `go/analysis` facts so taint and
+per-sink sanitizers flow across package boundaries, concrete interface
+dispatch is resolved when the dynamic type is visible in SSA, and dominating
+validation guards (constant allowlists, map/`slices.Contains`, `filepath.Base`
+equality, and redirect prefixes) can clear taint at guarded sinks. The same
+pinned repositories were scanned again with `-test=false ./...`. The result was
+unchanged: 5 findings, all 5 TP (precision 100%), with no new findings.
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the
@@ -173,15 +183,19 @@ Use `-test=false` in CI or suppression comments for intentional test fixtures.
   mainly demonstrates that the false-positive source was removed without
   breaking the analyzer rules; positive detection is covered by the
   `analysistest` fixtures.
-- Interprocedural propagation is limited to static calls within one package.
-  Arguments and return values are tracked, but taint does not flow through
-  interface dispatch, closures across function boundaries, or writes through
-  pointer parameters back to callers, so some real flows are missed.
+- Interprocedural propagation covers same-package summaries and exported
+  cross-package facts. Interface dispatch is resolved only when the concrete
+  type is visible in SSA; interfaces returned from functions, stored in
+  struct fields, or passed as interface parameters are not resolved. Closures
+  across function boundaries and writes through pointer parameters back to
+  callers are still not modeled, so some real flows are missed.
 - Sanitizer recognition is an explicit per-sink list (`filepath.Base` for
-  paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects).
-  Custom validation helpers and other library sanitizers are not recognized.
-  Calls outside the propagator list stop taint by default, and `-test=false` is
-  the user's responsibility.
+  paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects), plus
+  the recognized dominating validation guards (constant allowlists,
+  map/`slices.Contains` membership, `filepath.Base` equality, and redirect
+  prefixes). Other custom validation helpers and library sanitizers are not
+  recognized. Calls outside the propagator and summary models stop taint by
+  default, and `-test=false` is the user's responsibility.
 
 ## Reproduce
 

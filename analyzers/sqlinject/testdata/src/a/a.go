@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"example.com/query"
 	"github.com/gin-gonic/gin"
 )
 
@@ -191,4 +192,16 @@ func suppressed(r *http.Request, db *sql.DB) {
 
 	// sectool:ignore CWE-614 -- wrong CWE, must still report
 	db.Query("SELECT * FROM users WHERE name = '" + name + "'") // want `SQL query is built from untrusted input`
+}
+
+func crossPackage(r *http.Request, db *sql.DB) {
+	db.Query(query.Value(r)) // want `SQL query is built from untrusted input`
+}
+
+func guardedAllowlist(r *http.Request, db *sql.DB) {
+	name := r.FormValue("name")
+	if name != "safe" {
+		return
+	}
+	db.Query("SELECT * FROM t WHERE name = '" + name + "'")
 }

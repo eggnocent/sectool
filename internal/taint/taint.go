@@ -5,17 +5,19 @@
 // request accessors on popular Go web frameworks (Gin, Echo, Fiber, Chi), and
 // explicit propagators (fmt.Sprintf, strings.Join, io.ReadAll, ...). Function
 // parameters are not assumed untrusted by default; taint flows into them from
-// call sites within the same package via static calls, which keeps library and
-// CLI functions that merely accept a path or query argument from being flagged
-// unless a caller passes untrusted data.
+// call sites, which keeps library and CLI functions that merely accept a path
+// or query argument from being flagged unless a caller passes untrusted data.
 //
-// Taint propagation is intraprocedural plus intra-package through static calls:
-// arguments flow into callee parameters and callee return values flow back to
-// call results. Struct-binding APIs (JSON/XML/YAML decoding and Gin, Echo, and
-// Fiber request binders) mark their destination struct as untrusted. It does
-// not cross package boundaries, does not resolve interface dispatch, and does
-// not propagate writes through pointer parameters back to callers. Calls
-// outside the propagator and sanitizer models are treated as stopping taint.
+// Taint propagation is interprocedural through function summaries. Summaries
+// for exported functions and methods are exported as go/analysis facts, so
+// calls into other packages propagate taint, preserve per-sink sanitizers, and
+// flow through concrete interface dispatch when the dynamic type is visible in
+// SSA. Struct-binding APIs (JSON/XML/YAML decoding and Gin, Echo, and Fiber
+// request binders) mark their destination struct as untrusted. Dominating
+// validation guards (constant allowlists, map or slices.Contains checks,
+// filepath.Base equality, and redirect prefixes) can neutralize taint at the
+// guarded sink. Writes through pointer parameters back to callers are not
+// propagated, and calls outside the models or facts stop taint.
 package taint
 
 import (
@@ -56,288 +58,16 @@ const (
 
 type sinkSet map[ssa.Value]Sink
 
-type setter func(ssa.Value, Sink)
-
 // Analyzer computes taint masks for every source function in a package. All
 // taint-based analyzers share this result instead of re-running the fixed
 // point separately.
 var Analyzer = &analysis.Analyzer{
 	Name:       "taint",
-	Doc:        "computes intra-package taint flow for security analyzers",
+	Doc:        "computes taint flow and function summaries for security analyzers",
+	FactTypes:  []analysis.Fact{(*FuncSummary)(nil)},
 	Requires:   []*analysis.Analyzer{buildssa.Analyzer},
 	ResultType: reflect.TypeOf((*result)(nil)),
 	Run:        run,
-}
-
-type result struct {
-	funcs   []*ssa.Function
-	tainted map[*ssa.Function]sinkSet
-}
-
-func run(pass *analysis.Pass) (any, error) {
-	s, ok := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
-	if !ok {
-		return &result{}, nil
-	}
-	var funcs []*ssa.Function
-	inPkg := make(map[*ssa.Function]bool)
-	returns := make(map[*ssa.Function][]*ssa.Return)
-	for _, fn := range s.SrcFuncs {
-		if len(fn.Blocks) == 0 {
-			continue
-		}
-		funcs = append(funcs, fn)
-		inPkg[fn] = true
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				if ret, ok := instr.(*ssa.Return); ok {
-					returns[fn] = append(returns[fn], ret)
-				}
-			}
-		}
-	}
-	tainted := make(map[*ssa.Function]sinkSet, len(funcs))
-	for _, fn := range funcs {
-		t := make(sinkSet)
-		// Incoming HTTP request objects are untrusted sources. Seeding the
-		// request parameter lets request fields and methods carry taint
-		// without treating every url.URL or http.Header value in the program
-		// as attacker-controlled.
-		for _, param := range fn.Params {
-			if analysisutil.IsNamed(param.Type(), "net/http", "Request") {
-				t[param] = allSinks
-			}
-		}
-		tainted[fn] = t
-	}
-
-	for {
-		changed := false
-		for _, fn := range funcs {
-			t := tainted[fn]
-			set := func(v ssa.Value, mask Sink) {
-				if v == nil || mask == 0 {
-					return
-				}
-				if t[v]|mask != t[v] {
-					t[v] |= mask
-					changed = true
-				}
-			}
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					propagate(instr, t, set)
-					propagateToCallee(instr, t, inPkg, tainted, &changed)
-					if call, ok := instr.(*ssa.Call); ok {
-						propagateToCaller(call, inPkg, tainted, returns, set)
-					}
-				}
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-
-	return &result{funcs: funcs, tainted: tainted}, nil
-}
-
-// Check invokes check for every statically resolved call in the package using
-// the taint result computed by Analyzer.
-func Check(pass *analysis.Pass, sink Sink, check Callback) {
-	res, ok := pass.ResultOf[Analyzer].(*result)
-	if !ok {
-		return
-	}
-	res.check(sink, check)
-}
-
-func (r *result) check(sink Sink, check Callback) {
-	for _, fn := range r.funcs {
-		t := r.tainted[fn]
-		tainted := func(v ssa.Value) bool {
-			return v != nil && t[v]&sink != 0
-		}
-		for _, b := range fn.Blocks {
-			for _, instr := range b.Instrs {
-				common := callCommon(instr)
-				if common == nil {
-					continue
-				}
-				fnObj := calleeObject(common)
-				if fnObj == nil {
-					continue
-				}
-				check(common, fnObj, tainted, instr.Pos())
-			}
-		}
-	}
-}
-
-// propagateToCallee marks parameters of a same-package callee as tainted when
-// the corresponding argument at a static call site is tainted. Taint for sinks
-// neutralized by the callee is filtered out before it reaches the parameters.
-func propagateToCallee(instr ssa.Instruction, t sinkSet, inPkg map[*ssa.Function]bool, tainted map[*ssa.Function]sinkSet, changed *bool) {
-	c := callCommon(instr)
-	if c == nil {
-		return
-	}
-	callee := c.StaticCallee()
-	if callee == nil || !inPkg[callee] || len(callee.Params) != len(c.Args) {
-		return
-	}
-	sanitized := sanitizerMask(calleeObject(c))
-	ct := tainted[callee]
-	for i, arg := range c.Args {
-		mask := t[arg] &^ sanitized
-		if mask&^ct[callee.Params[i]] != 0 {
-			ct[callee.Params[i]] |= mask
-			*changed = true
-		}
-	}
-}
-
-// propagateToCaller marks a call result as tainted when the called function
-// returns a tainted value. For multi-result calls, taint is attached only to
-// the Extract instructions selecting the tainted result.
-func propagateToCaller(call *ssa.Call, inPkg map[*ssa.Function]bool, tainted map[*ssa.Function]sinkSet, returns map[*ssa.Function][]*ssa.Return, set setter) {
-	callee := call.Call.StaticCallee()
-	if callee == nil || !inPkg[callee] {
-		return
-	}
-	n := callee.Signature.Results().Len()
-	if n == 0 {
-		return
-	}
-	sanitized := sanitizerMask(calleeObject(&call.Call))
-	ct := tainted[callee]
-	for _, ret := range returns[callee] {
-		for i, res := range ret.Results {
-			if i >= n {
-				continue
-			}
-			mask := ct[res] &^ sanitized
-			if mask == 0 {
-				continue
-			}
-			if n == 1 {
-				set(call, mask)
-			} else {
-				markCallResult(call, i, mask, set)
-			}
-		}
-	}
-}
-
-func markCallResult(call *ssa.Call, index int, mask Sink, set setter) {
-	refs := call.Referrers()
-	if refs == nil {
-		return
-	}
-	for _, ref := range *refs {
-		extract, ok := ref.(*ssa.Extract)
-		if ok && extract.Index == index {
-			set(extract, mask)
-		}
-	}
-}
-
-func propagate(instr ssa.Instruction, t sinkSet, set setter) {
-	switch in := instr.(type) {
-	case *ssa.BinOp:
-		set(in, t[in.X]|t[in.Y])
-	case *ssa.UnOp:
-		if in.Op == token.ARROW {
-			return
-		}
-		set(in, t[in.X])
-	case *ssa.Store:
-		set(in.Addr, t[in.Val])
-	case *ssa.FieldAddr:
-		mask := t[in.X]
-		if isSourceField(in.X.Type(), fieldName(in.X.Type(), in.Field)) {
-			mask |= allSinks
-		}
-		set(in, mask)
-		set(in.X, t[in])
-	case *ssa.Field:
-		mask := t[in.X]
-		if isSourceField(in.X.Type(), fieldName(in.X.Type(), in.Field)) {
-			mask |= allSinks
-		}
-		set(in, mask)
-	case *ssa.IndexAddr:
-		set(in, t[in.X])
-		set(in.X, t[in])
-	case *ssa.Index:
-		set(in, t[in.X])
-	case *ssa.Slice:
-		set(in, t[in.X])
-		set(in.X, t[in])
-	case *ssa.ChangeType:
-		set(in, t[in.X])
-	case *ssa.Convert:
-		set(in, t[in.X])
-	case *ssa.ChangeInterface:
-		set(in, t[in.X])
-	case *ssa.MakeInterface:
-		set(in, t[in.X])
-	case *ssa.TypeAssert:
-		set(in, t[in.X])
-	case *ssa.Extract:
-		set(in, t[in.Tuple])
-	case *ssa.Phi:
-		var mask Sink
-		for _, edge := range in.Edges {
-			mask |= t[edge]
-		}
-		set(in, mask)
-	case *ssa.Lookup:
-		set(in, t[in.X])
-	case *ssa.Range:
-		set(in, t[in.X])
-	case *ssa.Next:
-		set(in, t[in.Iter])
-	case *ssa.Call:
-		propagateCall(in, &in.Call, t, set)
-		propagateBind(in, t, set)
-	}
-}
-
-func propagateCall(call ssa.Value, c *ssa.CallCommon, t sinkSet, set setter) {
-	fn := calleeObject(c)
-	sanitized := sanitizerMask(fn)
-
-	if isSourceCall(fn) {
-		set(call, allSinks&^sanitized)
-	}
-
-	recv := receiver(c)
-	args := ExplicitArgs(c)
-
-	// A tainted receiver producing a string, request, or URL-values result
-	// carries the taint.
-	if recv != nil && resultCarriesTaint(fn) {
-		set(call, t[recv]&^sanitized)
-	}
-
-	// String and byte builders accumulate taint from their arguments.
-	if recv != nil && isBuilder(recv.Type()) {
-		var mask Sink
-		for _, a := range args {
-			mask |= t[a]
-		}
-		set(recv, mask&^sanitized)
-	}
-
-	// Explicit string-propagating helpers carry taint from any argument.
-	if fn != nil && fn.Pkg() != nil && propagators[fn.Pkg().Path()+"."+fn.Name()] {
-		var mask Sink
-		for _, a := range args {
-			mask |= t[a]
-		}
-		set(call, mask&^sanitized)
-	}
 }
 
 // ExplicitArgs returns the call arguments without the receiver.
@@ -393,6 +123,23 @@ func calleeObject(c *ssa.CallCommon) *types.Func {
 	}
 	obj, _ := fn.Object().(*types.Func)
 	return obj
+}
+
+// taintCarrier reports whether values of type t can carry attacker-controlled
+// data between operations. Numeric and boolean results do not carry taint:
+// conversions such as strconv.Atoi are a validation barrier.
+func taintCarrier(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Info()&types.IsString != 0 || u.Kind() == types.Uint8
+	case *types.Slice, *types.Array, *types.Map, *types.Pointer,
+		*types.Struct, *types.Interface, *types.Tuple:
+		return true
+	}
+	return false
 }
 
 func taintable(t types.Type) bool {
@@ -694,68 +441,6 @@ var frameworkBinders = map[string]map[string]int{
 	},
 	"github.com/gofiber/fiber/v2.Ctx": fiberBindMethods,
 	"github.com/gofiber/fiber/v3.Ctx": fiberBindMethods,
-}
-
-// propagateBind marks a binding call's destination struct as tainted. It
-// handles standard-library unmarshalers and decoders (whose taint follows the
-// encoded input) and framework request binders (whose data is untrusted by
-// construction).
-func propagateBind(call *ssa.Call, t sinkSet, set setter) {
-	c := &call.Call
-	fn := calleeObject(c)
-	if fn == nil || fn.Pkg() == nil {
-		return
-	}
-	args := ExplicitArgs(c)
-
-	if methods, ok := frameworkBinders[receiverNamed(fn)]; ok {
-		if dst, ok := methods[fn.Name()]; ok && dst < len(args) {
-			taintIndirect(args[dst], allSinks, set)
-		}
-		return
-	}
-
-	if analysisutil.IsPackageFunc(fn) {
-		if argsIdx, ok := unmarshalFuncs[fn.Pkg().Path()+"."+fn.Name()]; ok {
-			src, dst := argsIdx[0], argsIdx[1]
-			if src < len(args) && dst < len(args) {
-				if mask := t[args[src]]; mask != 0 {
-					taintIndirect(args[dst], mask, set)
-				}
-			}
-			return
-		}
-	}
-
-	if dst, ok := decoderDecode[receiverNamed(fn)+"."+fn.Name()]; ok {
-		if recv := receiver(c); recv != nil && dst < len(args) {
-			if mask := t[recv]; mask != 0 {
-				taintIndirect(args[dst], mask, set)
-			}
-		}
-	}
-}
-
-// taintIndirect applies taint to the value behind an interface wrapper or
-// pointer conversion so that later field loads observe it.
-func taintIndirect(v ssa.Value, mask Sink, set setter) {
-	for v != nil {
-		switch x := v.(type) {
-		case *ssa.MakeInterface:
-			v = x.X
-		case *ssa.ChangeInterface:
-			v = x.X
-		case *ssa.ChangeType:
-			v = x.X
-		case *ssa.Convert:
-			v = x.X
-		case *ssa.TypeAssert:
-			v = x.X
-		default:
-			set(v, mask)
-			return
-		}
-	}
 }
 
 var propagators = map[string]bool{
