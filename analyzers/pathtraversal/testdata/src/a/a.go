@@ -56,7 +56,7 @@ func ginHandler(c *gin.Context) {
 	os.WriteFile(c.GetHeader("X-File"), nil, 0o600) // want `os.WriteFile path is built from untrusted input`
 	os.Open(c.Request.URL.Path)                     // want `os.Open path is built from untrusted input`
 
-	// Sanitising still stops the flow.
+	// filepath.Base is a path sanitizer.
 	os.Open(filepath.Base(c.Param("file")))
 }
 
@@ -136,6 +136,35 @@ func archivePath(r *http.Request) {
 	ioutil.ReadFile(r.FormValue("file"))   // want `ioutil.ReadFile path is built from untrusted input`
 }
 
+func requestedFile(r *http.Request) string {
+	return r.FormValue("file")
+}
+
+func useReturnedPath(r *http.Request) {
+	os.Open(requestedFile(r))                                           // want `os.Open path is built from untrusted input`
+	os.Open(filepath.Join("/uploads", filepath.Base(requestedFile(r)))) // safe
+}
+
+func safeName(name string) string {
+	return filepath.Base(name)
+}
+
+func useSanitizedHelper(r *http.Request) {
+	os.Open(filepath.Join("/uploads", safeName(r.FormValue("name")))) // safe
+}
+
+func constantPath() string {
+	return "/var/www/index.html"
+}
+
+func useConstantPath() {
+	os.Open(constantPath())
+}
+
+func cleanIsNotEnough(r *http.Request) {
+	os.Open(filepath.Join("/uploads", filepath.Clean(r.FormValue("file")))) // want `os.Open path is built from untrusted input`
+}
+
 func safeArchive() {
 	zr, err := zip.OpenReader("/var/lib/app/upload.zip")
 	if err != nil {
@@ -149,7 +178,7 @@ func safeArchive() {
 
 func safe(r *http.Request) {
 	name := r.FormValue("file")
-	// filepath.Base is not a taint propagator, so the taint stops here.
+	// filepath.Base strips directory components and clears path taint.
 	os.Open(filepath.Join("/var/www", filepath.Base(name)))
 
 	// Static path.

@@ -3,6 +3,7 @@ package a
 import (
 	"net/http"
 	"os/exec"
+	"path/filepath"
 )
 
 func shell(r *http.Request) {
@@ -25,6 +26,28 @@ func caller(r *http.Request) {
 // tainted data.
 func unusedHelper(cmd string) {
 	exec.Command(cmd)
+}
+
+func commandFor(r *http.Request) string {
+	return "echo " + r.FormValue("name")
+}
+
+func useReturnedCommand(r *http.Request) {
+	exec.Command("sh", "-c", commandFor(r)) // want `shell command is built from untrusted input`
+	exec.Command(commandFor(r))             // want `command executable is derived from untrusted input`
+}
+
+func constantCommand() string {
+	return "echo ok"
+}
+
+func useConstantCommand() {
+	exec.Command("sh", "-c", constantCommand())
+}
+
+func notCommandSanitizer(r *http.Request) {
+	name := filepath.Base(r.FormValue("name"))
+	exec.Command("sh", "-c", "echo "+name) // want `shell command is built from untrusted input`
 }
 
 func safe(r *http.Request) {

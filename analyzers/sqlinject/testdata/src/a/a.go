@@ -3,7 +3,9 @@ package a
 import (
 	"database/sql"
 	"fmt"
+	"html"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -67,6 +69,89 @@ func (s store) find(query string) {
 func ginHandler(c *gin.Context, db *sql.DB) {
 	db.Query("SELECT * FROM users WHERE name = '" + c.Query("name") + "'") // want `SQL query is built from untrusted input`
 	db.Query("SELECT * FROM users WHERE id = " + c.Param("id"))            // want `SQL query is built from untrusted input`
+}
+
+func queryFor(r *http.Request) string {
+	return "SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'"
+}
+
+func wrapperQuery(r *http.Request) string {
+	return queryFor(r)
+}
+
+func useReturnedQuery(r *http.Request, db *sql.DB) {
+	db.Query(queryFor(r))     // want `SQL query is built from untrusted input`
+	db.Query(wrapperQuery(r)) // want `SQL query is built from untrusted input`
+}
+
+func constantQuery() string {
+	return "SELECT 1"
+}
+
+func useConstantQuery(db *sql.DB) {
+	db.Query(constantQuery())
+}
+
+func splitQuery(r *http.Request) (string, string) {
+	return "SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'", "SELECT 1"
+}
+
+func useMultiResult(r *http.Request, db *sql.DB) {
+	q, safe := splitQuery(r)
+	if safe == "" {
+		return
+	}
+	db.Query(q) // want `SQL query is built from untrusted input`
+	db.Query(safe)
+}
+
+func splitQueryReversed(r *http.Request) (string, string) {
+	return "SELECT 1", "SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'"
+}
+
+func useReversedMultiResult(r *http.Request, db *sql.DB) {
+	safe, q := splitQueryReversed(r)
+	db.Query(safe)
+	db.Query(q) // want `SQL query is built from untrusted input`
+}
+
+func forwardQuery(r *http.Request) (string, error) {
+	return queryFor(r), nil
+}
+
+func useForwardedQuery(r *http.Request, db *sql.DB) {
+	q, err := forwardQuery(r)
+	if err != nil {
+		return
+	}
+	db.Query(q) // want `SQL query is built from untrusted input`
+}
+
+func recursiveQuery(r *http.Request, depth int) string {
+	if depth > 0 {
+		return recursiveQuery(r, depth-1)
+	}
+	return "SELECT * FROM users WHERE name = '" + r.FormValue("name") + "'"
+}
+
+func useRecursiveQuery(r *http.Request, db *sql.DB) {
+	db.Query(recursiveQuery(r, 2)) // want `SQL query is built from untrusted input`
+}
+
+type queryBuilder struct{ prefix string }
+
+func (q queryBuilder) query(r *http.Request) string {
+	return q.prefix + r.FormValue("name")
+}
+
+func (q queryBuilder) findByRequest(r *http.Request, db *sql.DB) {
+	db.Query(q.query(r)) // want `SQL query is built from untrusted input`
+}
+
+func notSQLSanitizers(r *http.Request, db *sql.DB) {
+	name := r.FormValue("name")
+	db.Query("SELECT * FROM users WHERE name = '" + filepath.Base(name) + "'")     // want `SQL query is built from untrusted input`
+	db.Query("SELECT * FROM users WHERE name = '" + html.EscapeString(name) + "'") // want `SQL query is built from untrusted input`
 }
 
 func suppressed(r *http.Request, db *sql.DB) {

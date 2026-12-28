@@ -50,19 +50,28 @@ entry names from an attacker-supplied archive reach filesystem sinks (Zip
 Slip).
 
 Taint propagates within a function and across static calls to functions in the
-same package (call arguments flow into callee parameters, including method
-receivers) until a fixed point is reached. Function parameters are therefore
-not untrusted by themselves: a path library helper stays quiet unless a caller
-passes request-derived data. `os.Args` and `flag` values are not treated as
-untrusted by default. Passing untrusted arguments to a fixed, non-shell program
-is not flagged as command injection. Since `path/filepath.Base` is not a taint
-propagator, wrapping a path with it stops the taint (e.g.
-`os.Open(filepath.Join(base, filepath.Base(name)))` is not flagged).
+same package until a fixed point is reached: arguments flow into callee
+parameters (including method receivers) and callee return values flow back to
+call sites, including individual results of multi-value returns and recursive
+helpers. Function parameters are therefore not untrusted by themselves: a path
+library helper stays quiet unless a caller passes request-derived data.
+`os.Args` and `flag` values are not treated as untrusted by default. Passing
+untrusted arguments to a fixed, non-shell program is not flagged as command
+injection.
+
+Sanitization is explicit and per sink: `path/filepath.Base` clears taint for
+path traversal but not for SQL or command injection; `net/url.QueryEscape` and
+Echo's `sanitizeURI` normalization helpers clear taint for open redirects but
+not other sinks. `path/filepath.Clean` is not a path sanitizer because `..`
+segments survive it, and `html.EscapeString` is not treated as a sanitizer for
+SQL, command, or redirect sinks. Calls outside the propagator and sanitizer
+lists stop taint; integer conversions such as `strconv.Atoi` thus clear taint.
 
 `openredirect` treats a target as safe only when it starts with a constant
 prefix that fixes the origin or a non-empty path on the same site, such as
 `/items/` + id, `fmt.Sprintf("/items/%s", id)`, or
-`https://example.com/search?q=` + q. Raw request parameters, `https://` +
+`https://example.com/search?q=` + q; same-package helper return values are
+followed with arguments substituted. Raw request parameters, `https://` +
 `r.Host`, and `"/"` + parameter are reported because they can produce a
 protocol-relative or external redirect.
 
@@ -204,12 +213,15 @@ with pinned repositories and a reproduction script.
 - [x] Framework request sources (Gin, Echo, Fiber, Chi) and archive extraction
       taint for Zip Slip (CWE-22)
 - [x] Open redirect (CWE-601) and fail-open error handling (CWE-755) rules
+- [x] Taint propagation through same-package helper return values and explicit
+      per-sink sanitizers
 
 ## Limitations
 
 - Interprocedural taint propagation is limited to static calls within the same
-  package. It does not model interface dispatch, closures escaping across
-  function boundaries, or taint flowing out through helper return values.
+  package. Arguments flow into callee parameters and return values flow back to
+  call sites, but interface dispatch, closures escaping across function
+  boundaries, and taint stored in struct fields across calls are not modeled.
 - Taint sources are limited to `net/http` request data and the Gin, Echo,
   Fiber, and Chi accessors listed above; CLI arguments, environment variables,
   other frameworks, and struct-binding APIs (`ShouldBind`, `Bind`,
@@ -217,15 +229,17 @@ with pinned repositories and a reproduction script.
 - Sinks are standard library APIs only; framework accessors are modeled as
   sources, but framework-specific sinks and wrappers are not matched unless
   they call through to the standard library.
-- There is no sanitizer model: calls outside the propagator list (including
-  functions such as `html.EscapeString`) are treated as clearing taint, which
-  can cause false negatives. Conversions to non-string types (e.g.
+- Sanitizer recognition is an explicit per-sink list (`filepath.Base` for paths;
+  `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects). Custom
+  validation, allowlist checks, and other library sanitizers are not
+  recognized. Calls outside the propagator list still stop taint by default,
+  which can cause false negatives, and conversions to non-string types (e.g.
   `strconv.Atoi`) also clear taint.
-- `openredirect` recognizes constant prefixes in concatenations and `fmt.Sprintf`
-  / `fmt.Sprint`; validation or allowlist checks implemented in helper
-  functions are not understood. Redirect sinks in frameworks other than
-  Gin/Echo/Fiber are only reported when they reach `http.Redirect` or a
-  `Location` header write.
+- `openredirect` recognizes constant prefixes in concatenations, `fmt.Sprintf`
+  / `fmt.Sprint`, and same-package helper return values; validation or allowlist
+  checks implemented in branches are not understood. Redirect sinks in
+  frameworks other than Gin/Echo/Fiber are only reported when they reach
+  `http.Redirect` or a `Location` header write.
 - `failopen` only checks direct `http.Error` calls in functions taking an
   `http.ResponseWriter` parameter. Framework-specific error helpers, and
   missing returns where the handler continues without using the writer again,

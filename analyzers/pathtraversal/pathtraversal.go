@@ -61,7 +61,7 @@ var ioutilPathArg = map[string]int{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Run(pass, taint.SinkPath, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
 		if fn.Pkg() == nil {
 			return
 		}

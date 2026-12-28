@@ -43,7 +43,7 @@ var clientMethods = map[string]bool{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Run(pass, taint.SinkSSRF, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
 		if fn.Pkg() == nil || fn.Pkg().Path() != "net/http" {
 			return
 		}

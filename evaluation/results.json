@@ -11,7 +11,7 @@
     "fp": 0,
     "precision": 1.0,
     "by_cwe": { "CWE-400": 4, "CWE-601": 1 },
-    "notes": "Adds framework request sources, archive extraction sinks, openredirect (CWE-601), and failopen (CWE-755). The extra finding is gin/gin.go:741, matching CVE-2026-160081 in Gin v1.10.1."
+    "notes": "Adds framework request sources, archive extraction sinks, openredirect (CWE-601), failopen (CWE-755), return-value taint propagation, and per-sink sanitizers. The extra finding is gin/gin.go:741, matching CVE-2026-160081 in Gin v1.10.1."
   },
   "repos": [
     {

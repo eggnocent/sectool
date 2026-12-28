@@ -128,6 +128,22 @@ on the seven repositories. Raw diagnostics are in
 
 [cve-2026-160081]: https://www.cve.org/CVERecord?id=CVE-2026-160081
 
+### Re-run after return-value propagation and sanitizers
+
+The taint engine now propagates taint through same-package helper return
+values (including multi-value results and recursive helpers) and applies an
+explicit per-sink sanitizer model (`path/filepath.Base` for paths;
+`net/url.QueryEscape` and Echo's `sanitizeURI` normalization helpers for
+redirects). The same pinned repositories were scanned again with
+`-test=false ./...`. The result was unchanged: 5 findings, all 5 TP (precision
+100%), with no new findings.
+
+Return-value propagation initially made Echo's three directory redirects in
+`StaticDirectoryHandler` and the slash middleware look tainted even though they
+pass through `sanitizeURI`, which removes protocol-relative leading slashes.
+Modeling that framework normalization helper as a redirect sanitizer keeps
+those paths clean without weakening the general redirect rule.
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the
@@ -150,11 +166,14 @@ Use `-test=false` in CI or suppression comments for intentional test fixtures.
   breaking the analyzer rules; positive detection is covered by the
   `analysistest` fixtures.
 - Interprocedural propagation is limited to static calls within one package.
-  Taint does not flow through interface dispatch, closures across function
-  boundaries, or helper return values, so some real flows are missed.
-- Sanitizer recognition is still absent. Calls outside the propagator list
-  (such as `filepath.Base` or `html.EscapeString`) stop taint by default, and
-  `-test=false` is the user's responsibility.
+  Arguments and return values are tracked, but taint does not flow through
+  interface dispatch, closures across function boundaries, or struct fields
+  passed across calls, so some real flows are missed.
+- Sanitizer recognition is an explicit per-sink list (`filepath.Base` for
+  paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects).
+  Custom validation helpers and other library sanitizers are not recognized.
+  Calls outside the propagator list stop taint by default, and `-test=false` is
+  the user's responsibility.
 
 ## Reproduce
 

@@ -28,7 +28,7 @@ var Analyzer = &analysis.Analyzer{
 func run(pass *analysis.Pass) (any, error) {
 	rep := analysisutil.NewReporter(pass)
 
-	taint.Run(pass, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
+	taint.Run(pass, taint.SinkRedirect, func(c *ssa.CallCommon, fn *types.Func, tainted map[ssa.Value]bool, pos token.Pos) {
 		if fn.Pkg() == nil {
 			return
 		}
@@ -87,14 +87,22 @@ func redirectTarget(c *ssa.CallCommon, fn *types.Func) (ssa.Value, string) {
 // safeRedirectPrefix reports whether v is guaranteed to start with a constant
 // prefix that fixes the origin or anchors the path to a single leading slash.
 // For example "/items/" + id and fmt.Sprintf("/items/%s", id) stay on the same
-// host, while "/" + id and id alone can redirect to another origin.
+// host, while "/" + id and id alone can redirect to another origin. Calls to
+// same-package helpers are followed with their arguments substituted.
 func safeRedirectPrefix(v ssa.Value) bool {
+	return safeRedirectPrefixSubst(v, nil, make(map[*ssa.Function]bool))
+}
+
+func safeRedirectPrefixSubst(v ssa.Value, subst map[ssa.Value]ssa.Value, seen map[*ssa.Function]bool) bool {
+	v = substitute(v, subst)
 	switch v := v.(type) {
+	case *ssa.Const:
+		return true
 	case *ssa.BinOp:
 		if v.Op != token.ADD {
 			return false
 		}
-		return anchorsURL(constantPrefix(v.X))
+		return anchorsURL(constantPrefixSubst(v.X, subst))
 	case *ssa.Call:
 		callee := v.Call.StaticCallee()
 		if callee == nil {
@@ -110,7 +118,7 @@ func safeRedirectPrefix(v ssa.Value) bool {
 		}
 		switch obj.Pkg().Path() + "." + obj.Name() {
 		case "fmt.Sprintf":
-			format, ok := constantString(args[0])
+			format, ok := constantStringSubst(args[0], subst)
 			if !ok {
 				return false
 			}
@@ -120,22 +128,23 @@ func safeRedirectPrefix(v ssa.Value) bool {
 			if !ok {
 				return false
 			}
-			prefix, ok := constantString(first)
+			prefix, ok := constantStringSubst(first, subst)
 			if !ok {
 				return false
 			}
 			return anchorsURL(prefix)
 		}
+		return safeLocalHelper(v, callee, subst, seen)
 	case *ssa.ChangeType:
-		return safeRedirectPrefix(v.X)
+		return safeRedirectPrefixSubst(v.X, subst, seen)
 	case *ssa.MakeInterface:
-		return safeRedirectPrefix(v.X)
+		return safeRedirectPrefixSubst(v.X, subst, seen)
 	case *ssa.Phi:
 		if len(v.Edges) == 0 {
 			return false
 		}
 		for _, edge := range v.Edges {
-			if !safeRedirectPrefix(edge) {
+			if !safeRedirectPrefixSubst(edge, subst, seen) {
 				return false
 			}
 		}
@@ -144,9 +153,53 @@ func safeRedirectPrefix(v ssa.Value) bool {
 	return false
 }
 
-// constantPrefix returns the literal prefix of a string-concatenation chain,
-// or "" when the chain does not start with a constant.
-func constantPrefix(v ssa.Value) string {
+// safeLocalHelper checks every return value of a same-package helper after
+// binding its parameters to the call arguments.
+func safeLocalHelper(call *ssa.Call, callee *ssa.Function, subst map[ssa.Value]ssa.Value, seen map[*ssa.Function]bool) bool {
+	if len(callee.Blocks) == 0 || seen[callee] || callee.Signature.Results().Len() != 1 {
+		return false
+	}
+	seen[callee] = true
+	defer delete(seen, callee)
+
+	next := make(map[ssa.Value]ssa.Value, len(callee.Params))
+	for i, param := range callee.Params {
+		if i < len(call.Call.Args) {
+			next[param] = substitute(call.Call.Args[i], subst)
+		}
+	}
+	found := false
+	for _, b := range callee.Blocks {
+		for _, instr := range b.Instrs {
+			ret, ok := instr.(*ssa.Return)
+			if !ok || len(ret.Results) == 0 {
+				continue
+			}
+			found = true
+			if !safeRedirectPrefixSubst(ret.Results[0], next, seen) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+// substitute resolves parameter bindings introduced while following helper
+// calls.
+func substitute(v ssa.Value, subst map[ssa.Value]ssa.Value) ssa.Value {
+	for {
+		next, ok := subst[v]
+		if !ok || next == v {
+			return v
+		}
+		v = next
+	}
+}
+
+// constantPrefixSubst returns the literal prefix of a string-concatenation
+// chain, or "" when the chain does not start with a constant.
+func constantPrefixSubst(v ssa.Value, subst map[ssa.Value]ssa.Value) string {
+	v = substitute(v, subst)
 	switch v := v.(type) {
 	case *ssa.Const:
 		s, _ := taint.ConstantString(v)
@@ -155,9 +208,11 @@ func constantPrefix(v ssa.Value) string {
 		if v.Op != token.ADD {
 			return ""
 		}
-		return constantPrefix(v.X)
+		return constantPrefixSubst(v.X, subst)
 	case *ssa.ChangeType:
-		return constantPrefix(v.X)
+		return constantPrefixSubst(v.X, subst)
+	case *ssa.MakeInterface:
+		return constantPrefixSubst(v.X, subst)
 	}
 	return ""
 }
@@ -170,17 +225,18 @@ func literalPrefix(format string) string {
 	return format
 }
 
-// constantString returns the value of v when v is a string constant, looking
-// through interface and type conversions.
-func constantString(v ssa.Value) (string, bool) {
+// constantStringSubst returns the value of v when v resolves to a string
+// constant, looking through parameter bindings, interfaces, and conversions.
+func constantStringSubst(v ssa.Value, subst map[ssa.Value]ssa.Value) (string, bool) {
+	v = substitute(v, subst)
 	for {
 		switch x := v.(type) {
 		case *ssa.MakeInterface:
-			v = x.X
+			v = substitute(x.X, subst)
 		case *ssa.ChangeType:
-			v = x.X
+			v = substitute(x.X, subst)
 		case *ssa.Convert:
-			v = x.X
+			v = substitute(x.X, subst)
 		default:
 			return taint.ConstantString(v)
 		}

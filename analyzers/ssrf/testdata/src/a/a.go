@@ -38,6 +38,27 @@ func unusedHelper(target string) {
 	http.Get(target)
 }
 
+func targetFor(r *http.Request) string {
+	return "https://" + r.FormValue("host") + "/status"
+}
+
+func wrapperTarget(r *http.Request) string {
+	return targetFor(r)
+}
+
+func useReturnedTarget(r *http.Request) {
+	http.Get(targetFor(r))     // want `http.Get URL is built from untrusted input`
+	http.Get(wrapperTarget(r)) // want `http.Get URL is built from untrusted input`
+}
+
+func constantURL() string {
+	return "https://api.example.com/health"
+}
+
+func useConstantURL() {
+	http.Get(constantURL())
+}
+
 func safe(r *http.Request) {
 	// Static URLs are fine.
 	http.Get("https://api.example.com/health")

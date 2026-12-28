@@ -2,7 +2,9 @@ package a
 
 import (
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gofiber/fiber/v2"
@@ -16,6 +18,7 @@ func httpRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, r.Referer(), http.StatusFound)                                  // want `http.Redirect redirect target is built from untrusted input`
 	http.Redirect(w, r, fmt.Sprint(r.FormValue("next"), "/items/"), http.StatusFound)   // want `http.Redirect redirect target is built from untrusted input`
 	http.Redirect(w, r, fmt.Sprintf("%s/items", r.FormValue("next")), http.StatusFound) // want `http.Redirect redirect target is built from untrusted input`
+	http.Redirect(w, r, html.EscapeString(r.FormValue("next")), http.StatusFound)       // want `http.Redirect redirect target is built from untrusted input`
 }
 
 func locationHeader(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +54,9 @@ func safe(w http.ResponseWriter, r *http.Request) {
 	// A fixed path before the tainted suffix keeps the redirect same-origin.
 	http.Redirect(w, r, "/login?next="+r.FormValue("next"), http.StatusFound)
 	http.Redirect(w, r, "/"+"static", http.StatusFound)
+
+	// QueryEscape escapes slashes and colons, preventing an external redirect.
+	http.Redirect(w, r, url.QueryEscape(r.FormValue("next")), http.StatusFound)
 }
 
 func variables(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +65,30 @@ func variables(w http.ResponseWriter, r *http.Request) {
 
 	next := r.FormValue("next")
 	http.Redirect(w, r, next, http.StatusFound) // want `http.Redirect redirect target is built from untrusted input`
+}
+
+func nextURL(r *http.Request) string {
+	return r.FormValue("next")
+}
+
+func redirectViaHelper(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, nextURL(r), http.StatusFound) // want `http.Redirect redirect target is built from untrusted input`
+}
+
+func safeNextURL() string {
+	return "/dashboard"
+}
+
+func redirectToConstantHelper(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, safeNextURL(), http.StatusFound)
+}
+
+func safePrefixedURL(id string) string {
+	return "/items/" + id
+}
+
+func redirectViaSafePrefixHelper(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, safePrefixedURL(r.FormValue("id")), http.StatusFound)
 }
 
 func suppressed(w http.ResponseWriter, r *http.Request) {
