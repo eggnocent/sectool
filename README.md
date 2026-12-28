@@ -114,6 +114,36 @@ workflow step:
     sarif_file: sectool.sarif
 ```
 
+## GitHub Action and pre-commit
+
+The repository root contains a composite GitHub Action. The job needs Go set
+up first:
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-go@v5
+    with:
+      go-version-file: go.mod
+  - uses: eggnocent/sectool@main
+    with:
+      args: -test=false ./...   # default; the action fails if findings remain
+```
+
+For a pre-commit hook, add this repository to `.pre-commit-config.yaml`
+(pin `rev` to a commit SHA or release tag for reproducibility):
+
+```yaml
+repos:
+  - repo: https://github.com/eggnocent/sectool
+    rev: main
+    hooks:
+      - id: sectool
+```
+
+The hook runs `sectool -test=false ./...` from the repository root and requires
+the Go toolchain to be installed.
+
 ## Development
 
 Requires Go 1.24+. (`golang.org/x/tools` is pinned to v0.42.0 so the module
@@ -136,15 +166,16 @@ with pinned repositories and a reproduction script.
 
 ## Roadmap
 
-- [x] SSA-based intraprocedural taint analysis for SQL injection (CWE-89),
-      command injection (CWE-78), path traversal (CWE-22), and SSRF (CWE-918)
+- [x] SSA-based taint analysis for SQL injection (CWE-89), command injection
+      (CWE-78), path traversal (CWE-22), and SSRF (CWE-918)
 - [x] `SuggestedFix` autofixes where semantics are preserved (`tlsconfig`,
       `cookiedefaults`)
 - [x] Suppression comments (`//sectool:ignore CWE-328 -- reason`)
 - [x] SARIF output for GitHub code scanning (`sectool sarif ./...`)
 - [x] Evaluation against popular open-source Go repositories ([precision
       evaluation](evaluation/README.md): 67 findings → 4, precision 6.0% → 100%)
-- [ ] Publish a GitHub Action and pre-commit hook
+- [x] GitHub Action (`action.yml`) and pre-commit hook
+      (`.pre-commit-hooks.yaml`)
 
 ## Limitations
 

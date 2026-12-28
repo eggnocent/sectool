@@ -1,0 +1,8 @@
+- id: sectool
+  name: sectool
+  description: Security-focused static analysis for Go
+  entry: sectool
+  language: golang
+  types: [go]
+  pass_filenames: false
+  args: [-test=false, ./...]
