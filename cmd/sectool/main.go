@@ -14,14 +14,19 @@ import (
 
 	"github.com/eggnocent/sectool/analyzers/cmdinject"
 	"github.com/eggnocent/sectool/analyzers/cookiedefaults"
+	"github.com/eggnocent/sectool/analyzers/cors"
 	"github.com/eggnocent/sectool/analyzers/failopen"
 	"github.com/eggnocent/sectool/analyzers/httpservertimeout"
+	"github.com/eggnocent/sectool/analyzers/loginject"
 	"github.com/eggnocent/sectool/analyzers/openredirect"
 	"github.com/eggnocent/sectool/analyzers/pathtraversal"
+	"github.com/eggnocent/sectool/analyzers/proxydirector"
 	"github.com/eggnocent/sectool/analyzers/sqlinject"
 	"github.com/eggnocent/sectool/analyzers/ssrf"
 	"github.com/eggnocent/sectool/analyzers/tlsconfig"
 	"github.com/eggnocent/sectool/analyzers/weakcrypto"
+	"github.com/eggnocent/sectool/analyzers/weakrand"
+	"github.com/eggnocent/sectool/analyzers/xss"
 	"github.com/eggnocent/sectool/internal/analysisutil"
 	"github.com/eggnocent/sectool/internal/baseline"
 	"github.com/eggnocent/sectool/internal/config"
@@ -39,14 +44,19 @@ func allAnalyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
 		cmdinject.Analyzer,
 		cookiedefaults.Analyzer,
+		cors.Analyzer,
 		failopen.Analyzer,
 		httpservertimeout.Analyzer,
+		loginject.Analyzer,
 		openredirect.Analyzer,
 		pathtraversal.Analyzer,
+		proxydirector.Analyzer,
 		sqlinject.Analyzer,
 		ssrf.Analyzer,
 		tlsconfig.Analyzer,
 		weakcrypto.Analyzer,
+		weakrand.Analyzer,
+		xss.Analyzer,
 	}
 }
 
@@ -71,6 +81,8 @@ func main() {
 			os.Exit(runSarif(os.Args[2:]))
 		case "baseline":
 			os.Exit(runBaseline(os.Args[2:]))
+		case "rules":
+			os.Exit(runRules(os.Args[2:]))
 		case "version", "-version", "--version":
 			fmt.Println("sectool " + versionInfo())
 			return

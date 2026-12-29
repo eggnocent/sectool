@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
@@ -149,4 +150,16 @@ func interfaces(r *http.Request) {
 
 	var i cleaner = identityCleaner{}
 	sinkPath(i.Clean(r.FormValue("p"))) // want `tainted sinkPath`
+}
+
+func deferredPropagation(r *http.Request) {
+	var b strings.Builder
+	defer b.WriteString(r.FormValue("q"))
+	sinkPath(b.String()) // want `tainted sinkPath`
+}
+
+func goroutinePropagation(r *http.Request) {
+	var b strings.Builder
+	go b.WriteString(r.FormValue("q"))
+	sinkPath(b.String()) // want `tainted sinkPath`
 }

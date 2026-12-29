@@ -16,3 +16,15 @@ func Join(prefix, s string) string { return prefix + "/" + s }
 type Cleaner struct{}
 
 func (Cleaner) Base(s string) string { return filepath.Base(s) }
+
+type Payload struct {
+	Name string
+}
+
+func FillFromRequest(r *http.Request, dst *Payload) {
+	dst.Name = r.FormValue("name")
+}
+
+func MutateName(dst *string, v string) {
+	*dst = v
+}

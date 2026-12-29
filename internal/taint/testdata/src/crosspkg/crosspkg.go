@@ -28,4 +28,13 @@ func flows(r *http.Request) {
 	// Exported method summaries account for the receiver slot.
 	sinkPath(helper.Cleaner{}.Base(r.FormValue("p")))
 	sinkSQL(helper.Cleaner{}.Base(r.FormValue("q"))) // want `tainted sinkSQL`
+
+	// Exported pointer writes flow back into caller-owned values.
+	var payload helper.Payload
+	helper.FillFromRequest(r, &payload)
+	sinkSQL(payload.Name) // want `tainted sinkSQL`
+
+	var name string
+	helper.MutateName(&name, r.FormValue("q"))
+	sinkPath(name) // want `tainted sinkPath`
 }

@@ -1,8 +1,8 @@
 # Precision evaluation
 
 This directory records a small precision evaluation of `sectool` on seven
-popular open-source Go repositories. It was run on 2026-12-28 with Go 1.24.4
-(`GOTOOLCHAIN=local`).
+popular open-source Go repositories. It was first run on 2026-12-28 and
+re-run on 2026-12-29 with Go 1.24.4 (`GOTOOLCHAIN=local`).
 
 The goal was to measure the false-positive rate of the rules on real code and
 to drive concrete improvements to the taint engine.
@@ -10,8 +10,9 @@ to drive concrete improvements to the taint engine.
 ## Repositories
 
 All repositories are pinned to a release tag and a commit. The `before` column
-is commit `769d932` of `sectool`; `after` is commit `a097b11`, the taint-model
-revision that added this directory.
+is commit `769d932` of `sectool`; `after` reflects the current rules, including
+all revisions documented below. The table shows the latest results (6 findings,
+all true positives).
 
 | Repository | Ref | Commit | Go |
 | --- | --- | --- | --- |
@@ -43,16 +44,18 @@ revision that added this directory.
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `spf13/cobra` | v1.10.2 | 8 | 0 | 8 | 0 | 0 | 0 |
 | `junegunn/fzf` | v0.77.0 | 8 | 0 | 8 | 0 | 0 | 0 |
-| `gin-gonic/gin` | v1.10.1 | 8 | 4 | 4 | 4 | 4 | 0 |
-| `labstack/echo` | v4.13.4 | 1 | 0 | 1 | 0 | 0 | 0 |
+| `gin-gonic/gin` | v1.10.1 | 8 | 4 | 4 | 5 | 5 | 0 |
+| `labstack/echo` | v4.13.4 | 1 | 0 | 1 | 1 | 1 | 0 |
 | `golang-migrate/migrate` | v4.18.3 | 12 | 0 | 12 | 0 | 0 | 0 |
 | `pressly/goose` | v3.26.0 | 7 | 0 | 7 | 0 | 0 | 0 |
 | `gokcehan/lf` | r38 | 23 | 0 | 23 | 0 | 0 | 0 |
-| **Total** | | **67** | **4** | **63** | **4** | **4** | **0** |
+| **Total** | | **67** | **4** | **63** | **6** | **6** | **0** |
 
-Precision on production findings improved from **4/67 = 6.0%** to **4/4 =
+Precision on production findings improved from **4/67 = 6.0%** to **6/6 =
 100.0%**. All 63 false positives had a single root cause: the old taint engine
-treated every function parameter as untrusted input.
+treated every function parameter as untrusted input. The current findings are
+the open redirect in Gin v1.10.1 (CVE-2026-160081, see below) and the Echo CORS
+reflection described in the Paket A re-run below.
 
 Before breakdown by CWE (production files):
 
@@ -162,11 +165,51 @@ equality, and redirect prefixes) can clear taint at guarded sinks. The same
 pinned repositories were scanned again with `-test=false ./...`. The result was
 unchanged: 5 findings, all 5 TP (precision 100%), with no new findings.
 
+### Re-run after Paket A rules
+
+Paket A added the `xss` (CWE-79), `loginject` (CWE-117), and `cors` (CWE-942)
+analyzers; Go 1.26/1.27 checks for `httputil.ReverseProxy.Director`
+(`proxydirector`, CWE-444), RSA PKCS #1 v1.5 encryption, legacy TLS constants,
+and insecure TLS `GODEBUG` settings in `weakcrypto`, `weakrand` (CWE-338), and
+`os.Root` guidance in `pathtraversal`; and shared SARIF/rule metadata. The same
+pinned repositories were scanned again with `-test=false ./...`. There were 6
+findings, all 6 TP (precision 100%):
+
+| Repository | Ref | Findings | TP | FP |
+| --- | --- | ---: | ---: | ---: |
+| `gin-gonic/gin` | v1.10.1 | 5 | 5 | 0 |
+| `labstack/echo` | v4.13.4 | 1 | 1 | 0 |
+| all other five repositories | pinned above | 0 | 0 | 0 |
+| **Total** | | **6** | **6** | **0** |
+
+The new finding is `echo/middleware/cors.go:270`:
+
+```
+Access-Control-Allow-Origin reflects untrusted input; validate the Origin against an explicit allowlist (CWE-942)
+```
+
+It is counted as a true positive under the accepted-design rule: Echo's CORS
+middleware explicitly reflects the raw request `Origin` when the opt-in
+`UnsafeWildcardOriginWithAllowCredentials` flag is enabled together with
+`AllowCredentials`; the field is documented as `UNSAFE/INSECURE` in Echo and
+its tests label that behavior insecure. Normal configurations validate via
+`AllowOrigins`, wildcard matching, regexes, or `AllowOriginFunc`, which the
+taint analyzer does not interpret as sanitizers, so the diagnostic points at
+the shared header-writing site rather than the unsafe configuration branch.
+`loginject`, `xss`, `proxydirector`, `weakrand`, and the expanded `weakcrypto`
+checks produced no findings on the seven repositories.
+
+A taint-engine refinement also distinguishes pure writes to request fields
+from reads: constructing an `http.Request` no longer marks the whole object as
+attacker-controlled, which removes a test-only false positive in Gin's render
+package without changing the production results. Raw diagnostics are in
+[after-rules.txt](after-rules.txt).
+
 ## Test files (default `-test=true`)
 
 By default the driver also analyzes `_test.go` files. Including tests, the
 before run had 95 findings (67 production + 28 test-only) and the after run has
-15 findings (4 production + 11 test-only). The remaining test-only findings are
+17 findings (6 production + 11 test-only). The remaining test-only findings are
 expected test fixtures:
 
 - 8× `tls.Config.InsecureSkipVerify` in TLS/proxy tests (Gin, Echo),
@@ -184,18 +227,24 @@ Use `-test=false` in CI or suppression comments for intentional test fixtures.
   breaking the analyzer rules; positive detection is covered by the
   `analysistest` fixtures.
 - Interprocedural propagation covers same-package summaries and exported
-  cross-package facts. Interface dispatch is resolved only when the concrete
-  type is visible in SSA; interfaces returned from functions, stored in
-  struct fields, or passed as interface parameters are not resolved. Closures
-  across function boundaries and writes through pointer parameters back to
-  callers are still not modeled, so some real flows are missed.
+  cross-package facts, including mutation summaries for writes through pointer,
+  slice, map, and receiver parameters, closures, and generic instantiations.
+  Interface dispatch is resolved when the concrete type can be derived
+  statically (including same-package returns, parameters whose same-package
+  callers all pass a known concrete type, and local struct fields). Interfaces
+  or function values produced outside the analyzed package, passed from
+  unresolvable callers, or populated dynamically remain unresolved, so some
+  real flows are missed.
 - Sanitizer recognition is an explicit per-sink list (`filepath.Base` for
-  paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects), plus
-  the recognized dominating validation guards (constant allowlists,
-  map/`slices.Contains` membership, `filepath.Base` equality, and redirect
-  prefixes). Other custom validation helpers and library sanitizers are not
-  recognized. Calls outside the propagator and summary models stop taint by
-  default, and `-test=false` is the user's responsibility.
+  paths; `url.QueryEscape` and Echo's `sanitizeURI` helpers for redirects;
+  `html.EscapeString` and template `HTMLEscapeString` helpers for XSS;
+  `strconv.Quote*` for logs), plus the recognized dominating validation guards
+  (constant allowlists, map/`slices.Contains` membership, `filepath.Base`
+  equality, and redirect prefixes). Other custom validation helpers and library
+  sanitizers are not recognized; in particular `cors` does not interpret
+  arbitrary origin callback/allowlist validation helpers. Calls outside the
+  propagator and summary models stop taint by default, and `-test=false` is the
+  user's responsibility.
 
 ## Reproduce
 

@@ -9,15 +9,17 @@
 // or query argument from being flagged unless a caller passes untrusted data.
 //
 // Taint propagation is interprocedural through function summaries. Summaries
-// for exported functions and methods are exported as go/analysis facts, so
+// for exported functions and methods (including mutations through pointer,
+// slice, map, and receiver parameters) are exported as go/analysis facts, so
 // calls into other packages propagate taint, preserve per-sink sanitizers, and
-// flow through concrete interface dispatch when the dynamic type is visible in
-// SSA. Struct-binding APIs (JSON/XML/YAML decoding and Gin, Echo, and Fiber
-// request binders) mark their destination struct as untrusted. Dominating
-// validation guards (constant allowlists, map or slices.Contains checks,
-// filepath.Base equality, and redirect prefixes) can neutralize taint at the
-// guarded sink. Writes through pointer parameters back to callers are not
-// propagated, and calls outside the models or facts stop taint.
+// flow through concrete interface dispatch when the dynamic type can be derived
+// statically in SSA. Writes through pointer/slice/map parameters flow back to
+// caller values, and closures and generic instantiations are resolved within
+// the analyzed package. Struct-binding APIs (JSON/XML/YAML decoding and Gin,
+// Echo, and Fiber request binders) mark their destination struct as untrusted.
+// Dominating validation guards (constant allowlists, map or slices.Contains
+// checks, filepath.Base equality, and redirect prefixes) can neutralize taint
+// at the guarded sink. Calls outside the models or facts stop taint.
 package taint
 
 import (
@@ -52,8 +54,12 @@ const (
 	SinkSQL
 	SinkRedirect
 	SinkSSRF
+	SinkXSS
+	SinkLog
+	SinkCORS
 
-	allSinks = SinkPath | SinkCommand | SinkSQL | SinkRedirect | SinkSSRF
+	allSinks = SinkPath | SinkCommand | SinkSQL | SinkRedirect | SinkSSRF |
+		SinkXSS | SinkLog | SinkCORS
 )
 
 type sinkSet map[ssa.Value]Sink
@@ -325,6 +331,15 @@ func isBuilder(t types.Type) bool {
 var sanitizers = map[string]Sink{
 	"path/filepath.Base":  SinkPath,
 	"net/url.QueryEscape": SinkRedirect,
+	// HTML escaping and the template helpers neutralize XSS sinks only;
+	// taint for SQL, command, path, and other sinks is preserved.
+	"html.EscapeString":              SinkXSS,
+	"html/template.HTMLEscapeString": SinkXSS,
+	"text/template.HTMLEscapeString": SinkXSS,
+	// Quoted strings cannot break out of a single log line.
+	"strconv.Quote":          SinkLog,
+	"strconv.QuoteToASCII":   SinkLog,
+	"strconv.QuoteToGraphic": SinkLog,
 	// Echo normalizes redirect paths through these helpers before calling
 	// c.Redirect; they strip protocol-relative leading slashes.
 	"github.com/labstack/echo/v4.sanitizeURI":            SinkRedirect,
@@ -339,9 +354,9 @@ func sanitizerMask(fn *types.Func) Sink {
 }
 
 // ConfigureSanitizers registers project-specific sanitizers. Keys are sink
-// names ("path", "command", "sql", "redirect", "ssrf") and values are fully
-// qualified function names ("import/path.Function"). It must be called before
-// analyzers run.
+// names ("path", "command", "sql", "redirect", "ssrf", "xss", "log", "cors")
+// and values are fully qualified function names ("import/path.Function"). It
+// must be called before analyzers run.
 func ConfigureSanitizers(extra map[string][]string) error {
 	sinkByName := map[string]Sink{
 		"path":     SinkPath,
@@ -349,11 +364,14 @@ func ConfigureSanitizers(extra map[string][]string) error {
 		"sql":      SinkSQL,
 		"redirect": SinkRedirect,
 		"ssrf":     SinkSSRF,
+		"xss":      SinkXSS,
+		"log":      SinkLog,
+		"cors":     SinkCORS,
 	}
 	for name, funcs := range extra {
 		sink, ok := sinkByName[strings.ToLower(strings.TrimSpace(name))]
 		if !ok {
-			return fmt.Errorf("unknown sanitizer sink %q (want path, command, sql, redirect, or ssrf)", name)
+			return fmt.Errorf("unknown sanitizer sink %q (want path, command, sql, redirect, ssrf, xss, log, or cors)", name)
 		}
 		for _, fn := range funcs {
 			fn = strings.TrimSpace(fn)
@@ -444,61 +462,78 @@ var frameworkBinders = map[string]map[string]int{
 }
 
 var propagators = map[string]bool{
-	"fmt.Sprintf":                 true,
-	"fmt.Sprint":                  true,
-	"fmt.Sprintln":                true,
-	"html.EscapeString":           true,
-	"strings.Join":                true,
-	"strings.TrimSpace":           true,
-	"strings.Trim":                true,
-	"strings.TrimLeft":            true,
-	"strings.TrimRight":           true,
-	"strings.TrimPrefix":          true,
-	"strings.TrimSuffix":          true,
-	"strings.ToLower":             true,
-	"strings.ToUpper":             true,
-	"strings.ToTitle":             true,
-	"strings.Replace":             true,
-	"strings.ReplaceAll":          true,
-	"strings.Repeat":              true,
-	"strings.Clone":               true,
-	"strings.Cut":                 true,
-	"strings.CutPrefix":           true,
-	"strings.CutSuffix":           true,
-	"strconv.Itoa":                true,
-	"strconv.FormatInt":           true,
-	"strconv.FormatUint":          true,
-	"strconv.FormatBool":          true,
-	"strconv.FormatFloat":         true,
-	"path.Base":                   true,
-	"path.Clean":                  true,
-	"path.Dir":                    true,
-	"path.Join":                   true,
-	"path/filepath.Base":          true,
-	"path/filepath.Clean":         true,
-	"path/filepath.Dir":           true,
-	"path/filepath.Join":          true,
-	"regexp.QuoteMeta":            true,
-	"io.ReadAll":                  true,
-	"io/ioutil.ReadAll":           true,
-	"net/url.Parse":               true,
-	"net/url.ParseRequestURI":     true,
-	"net/url.QueryEscape":         true,
-	"net/url.QueryUnescape":       true,
-	"net/url.PathUnescape":        true,
-	"bytes.NewReader":             true,
-	"bytes.NewBuffer":             true,
-	"bytes.NewBufferString":       true,
-	"strings.NewReader":           true,
-	"bufio.NewReader":             true,
-	"bufio.NewReaderSize":         true,
-	"archive/zip.NewReader":       true,
-	"archive/zip.OpenReader":      true,
-	"archive/tar.NewReader":       true,
-	"compress/gzip.NewReader":     true,
-	"compress/zlib.NewReader":     true,
-	"encoding/json.NewDecoder":    true,
-	"encoding/xml.NewDecoder":     true,
-	"gopkg.in/yaml.v2.NewDecoder": true,
-	"gopkg.in/yaml.v3.NewDecoder": true,
+	"fmt.Sprintf":                    true,
+	"fmt.Sprint":                     true,
+	"fmt.Sprintln":                   true,
+	"html.EscapeString":              true,
+	"html/template.HTMLEscapeString": true,
+	"text/template.HTMLEscapeString": true,
+	"log/slog.Any":                   true,
+	"log/slog.AnyValue":              true,
+	"log/slog.Bool":                  true,
+	"log/slog.Duration":              true,
+	"log/slog.Float64":               true,
+	"log/slog.Group":                 true,
+	"log/slog.Int":                   true,
+	"log/slog.Int64":                 true,
+	"log/slog.String":                true,
+	"log/slog.StringValue":           true,
+	"log/slog.Time":                  true,
+	"log/slog.Uint64":                true,
+	"strings.Join":                   true,
+	"strings.TrimSpace":              true,
+	"strings.Trim":                   true,
+	"strings.TrimLeft":               true,
+	"strings.TrimRight":              true,
+	"strings.TrimPrefix":             true,
+	"strings.TrimSuffix":             true,
+	"strings.ToLower":                true,
+	"strings.ToUpper":                true,
+	"strings.ToTitle":                true,
+	"strings.Replace":                true,
+	"strings.ReplaceAll":             true,
+	"strings.Repeat":                 true,
+	"strings.Clone":                  true,
+	"strings.Cut":                    true,
+	"strings.CutPrefix":              true,
+	"strings.CutSuffix":              true,
+	"strconv.Itoa":                   true,
+	"strconv.FormatInt":              true,
+	"strconv.FormatUint":             true,
+	"strconv.FormatBool":             true,
+	"strconv.FormatFloat":            true,
+	"strconv.Quote":                  true,
+	"strconv.QuoteToASCII":           true,
+	"strconv.QuoteToGraphic":         true,
+	"path.Base":                      true,
+	"path.Clean":                     true,
+	"path.Dir":                       true,
+	"path.Join":                      true,
+	"path/filepath.Base":             true,
+	"path/filepath.Clean":            true,
+	"path/filepath.Dir":              true,
+	"path/filepath.Join":             true,
+	"regexp.QuoteMeta":               true,
+	"io.ReadAll":                     true,
+	"io/ioutil.ReadAll":              true,
+	"net/url.Parse":                  true,
+	"net/url.ParseRequestURI":        true,
+	"net/url.QueryEscape":            true,
+	"net/url.QueryUnescape":          true,
+	"net/url.PathUnescape":           true,
+	"bytes.NewReader":                true,
+	"bytes.NewBuffer":                true,
+	"bytes.NewBufferString":          true,
+	"strings.NewReader":              true,
+	"bufio.NewReader":                true,
+	"bufio.NewReaderSize":            true,
+	"archive/zip.NewReader":          true,
+	"archive/zip.OpenReader":         true,
+	"archive/tar.NewReader":          true,
+	"compress/gzip.NewReader":        true,
+	"compress/zlib.NewReader":        true,
+	"encoding/json.NewDecoder":       true,
+	"encoding/xml.NewDecoder":        true,
+	"gopkg.in/yaml.v2.NewDecoder":    true,
+	"gopkg.in/yaml.v3.NewDecoder":    true,
 }

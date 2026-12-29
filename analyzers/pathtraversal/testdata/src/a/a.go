@@ -26,6 +26,26 @@ func direct(r *http.Request) {
 	os.WriteFile(filepath.Join("/tmp/app", name), nil, 0o600) // want `os.WriteFile path is built from untrusted input`
 	os.Remove(r.URL.Path)                                     // want `os.Remove path is built from untrusted input`
 	os.MkdirAll(r.URL.Query().Get("dir"), 0o755)              // want `os.MkdirAll path is built from untrusted input`
+	os.OpenRoot(r.FormValue("root"))                          // want `os.OpenRoot path is built from untrusted input`
+}
+
+func openRoot(r *http.Request) error {
+	name := r.FormValue("file")
+	root, err := os.OpenRoot("/srv/uploads")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// os.Root confines relative paths to the opened directory.
+	_, _ = root.Open(name)
+	_, _ = root.Create(name)
+	_, _ = root.OpenFile(name, os.O_RDONLY, 0)
+	_, _ = root.Stat(name)
+	_, _ = root.Lstat(name)
+	_ = root.Mkdir(name, 0o755)
+	_ = root.Remove(name)
+	_, _ = root.OpenRoot(name)
+	return nil
 }
 
 func param(path string) {

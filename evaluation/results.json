@@ -1,17 +1,17 @@
 {
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "go_version": "go1.24.4",
   "command": "sectool -test=false ./...",
   "before_commit": "769d932",
   "latest": {
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "command": "sectool -test=false ./...",
-    "findings": 5,
-    "tp": 5,
+    "findings": 6,
+    "tp": 6,
     "fp": 0,
     "precision": 1.0,
-    "by_cwe": { "CWE-400": 4, "CWE-601": 1 },
-    "notes": "Adds framework request sources, archive extraction sinks, openredirect (CWE-601), failopen (CWE-755), return-value taint propagation, per-sink sanitizers, and struct-binding sources (json/xml/yaml decoders and Gin/Echo/Fiber binders). The extra finding is gin/gin.go:741, matching CVE-2026-160081 in Gin v1.10.1."
+    "by_cwe": { "CWE-400": 4, "CWE-601": 1, "CWE-942": 1 },
+    "notes": "Paket A adds xss (CWE-79), loginject (CWE-117), and cors (CWE-942) analyzers; proxydirector (CWE-444); weakcrypto RSA PKCS #1 v1.5, legacy TLS constants, and insecure GODEBUG checks; weakrand (CWE-338); os.Root guidance in pathtraversal; and SARIF/rule metadata. The extra finding is echo/middleware/cors.go:270 (CWE-942), triaged as TP because the middleware has an explicit opt-in branch that reflects arbitrary Origin with credentials (UnsafeWildcardOriginWithAllowCredentials, documented INSECURE by Echo). A taint refinement for pure request-field writes removed a test-only Gin render false positive."
   },
   "repos": [
     {
@@ -33,14 +33,14 @@
       "ref": "v1.10.1",
       "commit": "b5af7796535d97d9c7af42539af01d787fcb3b4d",
       "before": { "findings": 8, "tp": 4, "fp": 4 },
-      "after": { "findings": 4, "tp": 4, "fp": 0 }
+      "after": { "findings": 5, "tp": 5, "fp": 0 }
     },
     {
       "repo": "labstack/echo",
       "ref": "v4.13.4",
       "commit": "98ca08e7dd64075b858e758d6693bf9799340756",
       "before": { "findings": 1, "tp": 0, "fp": 1 },
-      "after": { "findings": 0, "tp": 0, "fp": 0 }
+      "after": { "findings": 1, "tp": 1, "fp": 0 }
     },
     {
       "repo": "golang-migrate/migrate",
@@ -73,16 +73,16 @@
       "by_cwe": { "CWE-22": 51, "CWE-89": 11, "CWE-400": 4, "CWE-78": 1 }
     },
     "after": {
-      "findings": 4,
-      "tp": 4,
+      "findings": 6,
+      "tp": 6,
       "fp": 0,
       "precision": 1.0,
-      "by_cwe": { "CWE-400": 4 }
+      "by_cwe": { "CWE-400": 4, "CWE-601": 1, "CWE-942": 1 }
     },
     "with_test_files": {
       "before_findings": 95,
       "before_test_only_findings": 28,
-      "after_findings": 15,
+      "after_findings": 17,
       "after_test_only_findings": 11
     }
   }

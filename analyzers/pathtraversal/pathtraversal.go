@@ -26,6 +26,7 @@ var Analyzer = &analysis.Analyzer{
 var osPathArg = map[string]int{
 	"Open":       0,
 	"OpenFile":   0,
+	"OpenRoot":   0,
 	"Create":     0,
 	"CreateTemp": 1,
 	"ReadFile":   0,
@@ -67,23 +68,34 @@ func run(pass *analysis.Pass) (any, error) {
 		args := taint.ExplicitArgs(c)
 		switch fn.Pkg().Path() {
 		case "os":
+			// Methods on os.Root are name-confined to their root directory
+			// and are safe to pass untrusted relative paths to.
+			if !analysisutil.IsPackageFunc(fn) {
+				return
+			}
 			idx, ok := osPathArg[fn.Name()]
 			if !ok || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
-			rep.Reportf(pos, "CWE-22", "os.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
+			rep.Reportf(pos, "CWE-22", "os.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory or use os.OpenRoot/os.Root", fn.Name())
 		case "io/ioutil":
+			if !analysisutil.IsPackageFunc(fn) {
+				return
+			}
 			idx, ok := ioutilPathArg[fn.Name()]
 			if !ok || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
-			rep.Reportf(pos, "CWE-22", "ioutil.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory", fn.Name())
+			rep.Reportf(pos, "CWE-22", "ioutil.%s path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory or use os.Root", fn.Name())
 		case "archive/zip":
-			if fn.Name() != "OpenReader" || len(args) == 0 || !tainted(args[0]) {
+			if !analysisutil.IsPackageFunc(fn) || fn.Name() != "OpenReader" || len(args) == 0 || !tainted(args[0]) {
 				return
 			}
-			rep.Reportf(pos, "CWE-22", "zip.OpenReader path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine it to a base directory")
+			rep.Reportf(pos, "CWE-22", "zip.OpenReader path is built from untrusted input; validate or sanitize it (e.g. filepath.Base) and confine extraction with os.Root")
 		case "net/http":
+			if !analysisutil.IsPackageFunc(fn) {
+				return
+			}
 			idx := -1
 			switch fn.Name() {
 			case "ServeFile":
@@ -94,7 +106,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if idx < 0 || idx >= len(args) || !tainted(args[idx]) {
 				return
 			}
-			rep.Reportf(pos, "CWE-22", "http.%s path is built from untrusted input; validate or sanitize the path", fn.Name())
+			rep.Reportf(pos, "CWE-22", "http.%s path is built from untrusted input; validate or sanitize the path or serve files from os.Root.FS()", fn.Name())
 		}
 	})
 	return nil, nil

@@ -8,11 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
+	"github.com/eggnocent/sectool/internal/analysisutil"
 	"github.com/eggnocent/sectool/internal/baseline"
 )
 
@@ -20,8 +19,6 @@ const (
 	defaultBaselineFile = ".sectool-baseline.json"
 	baselineUsage       = "usage: sectool baseline [-o file] [sectool flags] packages..."
 )
-
-var cweSuffixRe = regexp.MustCompile(`\(CWE-([0-9]+)\)$`)
 
 // runBaseline implements "sectool baseline". It runs the analysis driver in
 // JSON mode and records stable fingerprints of the findings.
@@ -124,7 +121,7 @@ func baselineFindings(data []byte, baseDir string) ([]baseline.Finding, error) {
 				return nil, fmt.Errorf("decode %s diagnostics: %w", analyzer, err)
 			}
 			for _, d := range diags {
-				file, line, _, ok := parsePosn(d.Posn)
+				file, line, _, ok := analysisutil.ParsePosition(d.Posn)
 				if !ok {
 					return nil, fmt.Errorf("invalid position %q in analyzer %s", d.Posn, analyzer)
 				}
@@ -133,7 +130,7 @@ func baselineFindings(data []byte, baseDir string) ([]baseline.Finding, error) {
 					absFile = filepath.Join(baseDir, absFile)
 				}
 				rel := baseline.RelativePath(file, baseDir)
-				cwe := cweFromMessage(d.Message)
+				cwe := analysisutil.CWESuffix(d.Message)
 				findings = append(findings, baseline.Finding{
 					Fingerprint: baseline.Fingerprint(rel, baseline.SourceLine(absFile, line), cwe, d.Message),
 					File:        rel,
@@ -154,33 +151,4 @@ func baselineFindings(data []byte, baseDir string) ([]baseline.Finding, error) {
 		return a.Fingerprint < b.Fingerprint
 	})
 	return findings, nil
-}
-
-func cweFromMessage(msg string) string {
-	m := cweSuffixRe.FindStringSubmatch(msg)
-	if m == nil {
-		return ""
-	}
-	return "CWE-" + m[1]
-}
-
-// parsePosn parses "file:line:column" as produced by go/token.Position.
-func parsePosn(s string) (file string, line, col int, ok bool) {
-	if s == "" {
-		return "", 0, 0, false
-	}
-	i := strings.LastIndexByte(s, ':')
-	if i < 0 {
-		return "", 0, 0, false
-	}
-	j := strings.LastIndexByte(s[:i], ':')
-	if j < 0 {
-		return "", 0, 0, false
-	}
-	ln, err1 := strconv.Atoi(s[j+1 : i])
-	cl, err2 := strconv.Atoi(s[i+1:])
-	if err1 != nil || err2 != nil || ln <= 0 || cl <= 0 {
-		return "", 0, 0, false
-	}
-	return s[:j], ln, cl, true
 }

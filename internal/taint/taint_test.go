@@ -32,6 +32,9 @@ func newTestAnalyzer(pkgName string) *analysis.Analyzer {
 			report(taint.SinkPath, "sinkPath")
 			report(taint.SinkSQL, "sinkSQL")
 			report(taint.SinkRedirect, "sinkRedirect")
+			report(taint.SinkXSS, "sinkXSS")
+			report(taint.SinkLog, "sinkLog")
+			report(taint.SinkCORS, "sinkCORS")
 			return nil, nil
 		},
 	}
@@ -53,6 +56,9 @@ func TestConfigureSanitizers(t *testing.T) {
 	if err := taint.ConfigureSanitizers(map[string][]string{
 		"path":     {"custom.safeName"},
 		"redirect": {"custom.safeRedirect"},
+		"xss":      {"custom.safeHTML"},
+		"log":      {"custom.safeLog"},
+		"cors":     {"custom.safeCORS"},
 	}); err != nil {
 		t.Fatalf("ConfigureSanitizers: %v", err)
 	}
@@ -68,4 +74,12 @@ func TestConfigureSanitizersRejectsBadInput(t *testing.T) {
 			t.Errorf("expected error for function %q", fn)
 		}
 	}
+}
+
+func TestAdvancedTaint(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("advanced"), "advanced")
+}
+
+func TestPaketASinks(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), newTestAnalyzer("sinks"), "sinks")
 }

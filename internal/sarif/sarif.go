@@ -3,13 +3,17 @@
 package sarif
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/eggnocent/sectool/internal/analysisutil"
+	"github.com/eggnocent/sectool/internal/baseline"
+	"github.com/eggnocent/sectool/internal/rulemeta"
 )
 
 const (
@@ -47,11 +51,19 @@ type Driver struct {
 
 // Rule describes one reporting rule.
 type Rule struct {
-	ID               string         `json:"id"`
-	Name             string         `json:"name,omitempty"`
-	ShortDescription Message        `json:"shortDescription"`
-	HelpURI          string         `json:"helpUri,omitempty"`
-	Properties       map[string]any `json:"properties,omitempty"`
+	ID                   string                  `json:"id"`
+	Name                 string                  `json:"name,omitempty"`
+	ShortDescription     Message                 `json:"shortDescription"`
+	FullDescription      Message                 `json:"fullDescription"`
+	Help                 Message                 `json:"help"`
+	DefaultConfiguration *ReportingConfiguration `json:"defaultConfiguration,omitempty"`
+	HelpURI              string                  `json:"helpUri,omitempty"`
+	Properties           map[string]any          `json:"properties,omitempty"`
+}
+
+// ReportingConfiguration is the SARIF defaultConfiguration for a rule.
+type ReportingConfiguration struct {
+	Level string `json:"level,omitempty"`
 }
 
 // Message is a SARIF message.
@@ -61,10 +73,11 @@ type Message struct {
 
 // Result is a single finding.
 type Result struct {
-	RuleID    string     `json:"ruleId"`
-	Level     string     `json:"level"`
-	Message   Message    `json:"message"`
-	Locations []Location `json:"locations"`
+	RuleID              string            `json:"ruleId"`
+	Level               string            `json:"level"`
+	Message             Message           `json:"message"`
+	Locations           []Location        `json:"locations"`
+	PartialFingerprints map[string]string `json:"partialFingerprints,omitempty"`
 }
 
 // Location is the source location of a finding.
@@ -90,22 +103,6 @@ type Region struct {
 	EndLine     int `json:"endLine"`
 	EndColumn   int `json:"endColumn"`
 }
-
-// analyzerDescriptions maps analyzer names to a short rule description.
-var analyzerDescriptions = map[string]string{
-	"tlsconfig":         "Insecure crypto/tls configuration",
-	"cookiedefaults":    "Cookie missing security attributes",
-	"weakcrypto":        "Use of a weak cryptographic algorithm",
-	"httpservertimeout": "HTTP server without read timeouts",
-	"sqlinject":         "SQL injection via untrusted input",
-	"cmdinject":         "Command injection via untrusted input",
-	"pathtraversal":     "Path traversal via untrusted input",
-	"ssrf":              "Server-side request forgery via untrusted input",
-	"openredirect":      "Open redirect via untrusted input",
-	"failopen":          "Error handler fails open after writing a response",
-}
-
-var cweRe = regexp.MustCompile(`\(CWE-([0-9]+)\)$`)
 
 type diagnostic struct {
 	Category string `json:"category"`
@@ -164,21 +161,26 @@ func ConvertWithVersion(data []byte, baseDir, version string) (*Log, error) {
 				if !ok {
 					return nil, fmt.Errorf("invalid position %q in analyzer %s", d.Posn, analyzer)
 				}
-				cwe := ""
-				if m := cweRe.FindStringSubmatch(d.Message); m != nil {
-					cwe = "CWE-" + m[1]
-				}
+				cwe := analysisutil.CWESuffix(d.Message)
 				ruleID := analyzer
 				if cwe != "" {
 					ruleID = analyzer + "/" + cwe
 				}
+				level := "warning"
+				if meta, ok := rulemeta.Lookup(analyzer, cwe); ok && meta.Level != "" {
+					level = meta.Level
+				}
+				file, _, col, _ := analysisutil.ParsePosition(d.Posn)
+				line := loc.Region.StartLine
+				fp := partialFingerprint(ruleID, d.Message, loc.ArtifactLocation.URI, file, baseDir, line, col)
 				entries = append(entries, entry{
 					key: ruleKey{analyzer: analyzer, cwe: cwe},
 					result: Result{
-						RuleID:    ruleID,
-						Level:     "error",
-						Message:   Message{Text: d.Message},
-						Locations: []Location{{PhysicalLocation: loc}},
+						RuleID:              ruleID,
+						Level:               level,
+						Message:             Message{Text: d.Message},
+						Locations:           []Location{{PhysicalLocation: loc}},
+						PartialFingerprints: map[string]string{"sectool/v1": fp},
 					},
 				})
 			}
@@ -211,30 +213,7 @@ func ConvertWithVersion(data []byte, baseDir, version string) (*Log, error) {
 		if _, ok := rules[e.key]; ok {
 			continue
 		}
-		desc := analyzerDescriptions[e.key.analyzer]
-		if desc == "" {
-			desc = e.key.analyzer + " finding"
-		}
-		short := desc
-		if e.key.cwe != "" {
-			short += " (" + e.key.cwe + ")"
-		}
-		ruleID := e.key.analyzer
-		if e.key.cwe != "" {
-			ruleID += "/" + e.key.cwe
-		}
-		rule := Rule{
-			ID:               ruleID,
-			Name:             e.key.analyzer,
-			ShortDescription: Message{Text: short},
-			Properties:       map[string]any{"tags": []string{"security"}},
-		}
-		if e.key.cwe != "" {
-			n := strings.TrimPrefix(e.key.cwe, "CWE-")
-			rule.HelpURI = "https://cwe.mitre.org/data/definitions/" + n + ".html"
-			rule.Properties["tags"] = []string{"security", e.key.cwe}
-		}
-		rules[e.key] = rule
+		rules[e.key] = buildRule(e.key.analyzer, e.key.cwe)
 	}
 
 	ruleKeys := make([]ruleKey, 0, len(rules))
@@ -264,13 +243,96 @@ func ConvertWithVersion(data []byte, baseDir, version string) (*Log, error) {
 	}, nil
 }
 
+func buildRule(analyzer, cwe string) Rule {
+	meta, found := rulemeta.Lookup(analyzer, cwe)
+	desc := meta.ShortDescription
+	if desc == "" {
+		desc = rulemeta.AnalyzerDescription(analyzer)
+	}
+	if desc == "" {
+		desc = analyzer + " finding"
+	}
+	short := desc
+	if cwe != "" {
+		short += " (" + cwe + ")"
+	}
+	ruleID := analyzer
+	if cwe != "" {
+		ruleID = analyzer + "/" + cwe
+	}
+
+	level := "warning"
+	severity := "5.3"
+	if found {
+		if meta.Level != "" {
+			level = meta.Level
+		}
+		if meta.Severity != "" {
+			severity = meta.Severity
+		}
+	}
+
+	full := meta.FullDescription()
+	if full == "" {
+		full = short
+	}
+	help := meta.HelpText()
+	if help == "" {
+		help = full
+	}
+
+	rule := Rule{
+		ID:                   ruleID,
+		Name:                 analyzer,
+		ShortDescription:     Message{Text: short},
+		FullDescription:      Message{Text: full},
+		Help:                 Message{Text: help},
+		DefaultConfiguration: &ReportingConfiguration{Level: level},
+		Properties: map[string]any{
+			"tags":              []string{"security"},
+			"security-severity": severity,
+		},
+	}
+	if cwe != "" {
+		n := strings.TrimPrefix(cwe, "CWE-")
+		rule.HelpURI = "https://cwe.mitre.org/data/definitions/" + n + ".html"
+		rule.Properties["tags"] = []string{"security", cwe}
+		rule.Properties["cwe"] = cwe
+	}
+	if meta.OWASP2025 != "" {
+		rule.Properties["owasp-2025"] = meta.OWASP2025
+	}
+	if len(meta.ASVS) > 0 {
+		rule.Properties["asvs-5.0"] = append([]string(nil), meta.ASVS...)
+	}
+	return rule
+}
+
+// partialFingerprint returns a stable hash for a finding. The source line is
+// included instead of the line number so edits above the finding do not change
+// the fingerprint. When the source file is unavailable, the position is used
+// as a fallback.
+func partialFingerprint(ruleID, message, uri, file, baseDir string, line, col int) string {
+	absFile := file
+	if absFile != "" && !filepath.IsAbs(absFile) && baseDir != "" {
+		absFile = filepath.Join(baseDir, absFile)
+	}
+	lineText := baseline.SourceLine(absFile, line)
+	if lineText == "" {
+		lineText = fmt.Sprintf("%d:%d", line, col)
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s", ruleID, message, uri, lineText)
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
 func location(posn, end, baseDir string) (PhysicalLocation, bool) {
-	file, line, col, ok := parsePosn(posn)
+	file, line, col, ok := analysisutil.ParsePosition(posn)
 	if !ok {
 		return PhysicalLocation{}, false
 	}
 	endLine, endCol := line, col
-	if f, l, c, ok := parsePosn(end); ok && f == file {
+	if f, l, c, ok := analysisutil.ParsePosition(end); ok && f == file {
 		endLine, endCol = l, c
 	}
 	return PhysicalLocation{
@@ -282,27 +344,6 @@ func location(posn, end, baseDir string) (PhysicalLocation, bool) {
 			EndColumn:   endCol,
 		},
 	}, true
-}
-
-// parsePosn parses "file:line:column" as produced by go/token.Position.
-func parsePosn(s string) (file string, line, col int, ok bool) {
-	if s == "" {
-		return "", 0, 0, false
-	}
-	i := strings.LastIndexByte(s, ':')
-	if i < 0 {
-		return "", 0, 0, false
-	}
-	j := strings.LastIndexByte(s[:i], ':')
-	if j < 0 {
-		return "", 0, 0, false
-	}
-	ln, err1 := strconv.Atoi(s[j+1 : i])
-	cl, err2 := strconv.Atoi(s[i+1:])
-	if err1 != nil || err2 != nil || ln <= 0 || cl <= 0 {
-		return "", 0, 0, false
-	}
-	return s[:j], ln, cl, true
 }
 
 func relativeURI(file, baseDir string) string {

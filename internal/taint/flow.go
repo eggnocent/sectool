@@ -92,9 +92,12 @@ type ResultSummary struct {
 // FuncSummary is the go/analysis object fact exported for exported functions
 // and methods. Results[i].Params[j] is the sink mask that flows from
 // parameter j to result i. Local taint is produced without any input.
+// Mutations[i] describes taint written through parameter i (when it is a
+// pointer, slice, map, or interface) back into the caller's value.
 type FuncSummary struct {
-	Params  int             `json:"params"`
-	Results []ResultSummary `json:"results,omitempty"`
+	Params    int             `json:"params"`
+	Results   []ResultSummary `json:"results,omitempty"`
+	Mutations []ResultSummary `json:"mutations,omitempty"`
 }
 
 // AFact marks FuncSummary as an analysis fact.
@@ -102,30 +105,48 @@ func (*FuncSummary) AFact() {}
 
 func newFuncSummary(nParams, nResults int) *FuncSummary {
 	sum := &FuncSummary{
-		Params:  nParams,
-		Results: make([]ResultSummary, nResults),
+		Params:    nParams,
+		Results:   make([]ResultSummary, nResults),
+		Mutations: make([]ResultSummary, nParams),
 	}
 	for i := range sum.Results {
 		if nParams > 0 {
 			sum.Results[i].Params = make([]Sink, nParams)
 		}
 	}
+	for i := range sum.Mutations {
+		if nParams > 0 {
+			sum.Mutations[i].Params = make([]Sink, nParams)
+		}
+	}
 	return sum
 }
 
 func summaryEqual(a, b *FuncSummary) bool {
-	if a.Params != b.Params || len(a.Results) != len(b.Results) {
+	if a.Params != b.Params || len(a.Results) != len(b.Results) ||
+		len(a.Mutations) != len(b.Mutations) {
 		return false
 	}
 	for i := range a.Results {
-		ra, rb := a.Results[i], b.Results[i]
-		if ra.Local != rb.Local {
+		if !resultSummaryEqual(a.Results[i], b.Results[i], a.Params) {
 			return false
 		}
-		for j := 0; j < a.Params; j++ {
-			if sinkAt(ra.Params, j) != sinkAt(rb.Params, j) {
-				return false
-			}
+	}
+	for i := range a.Mutations {
+		if !resultSummaryEqual(a.Mutations[i], b.Mutations[i], a.Params) {
+			return false
+		}
+	}
+	return true
+}
+
+func resultSummaryEqual(a, b ResultSummary, nParams int) bool {
+	if a.Local != b.Local {
+		return false
+	}
+	for j := 0; j < nParams; j++ {
+		if sinkAt(a.Params, j) != sinkAt(b.Params, j) {
+			return false
 		}
 	}
 	return true
@@ -161,7 +182,34 @@ func applySummary(sum *FuncSummary, argFlows []flow, sanitize Sink, emit func(re
 	}
 }
 
-func flowsOfReturn(fn *ssa.Function, m map[ssa.Value]flow) *FuncSummary {
+// applyMutationSummary instantiates taint written through parameters with the
+// concrete argument flows. emit receives the parameter index and the flow
+// written into that parameter by the callee.
+func applyMutationSummary(sum *FuncSummary, argFlows []flow, sanitize Sink, emit func(param int, f flow)) {
+	if sum == nil || len(argFlows) != sum.Params || len(sum.Mutations) == 0 {
+		return
+	}
+	for pi, ms := range sum.Mutations {
+		if pi >= len(argFlows) {
+			continue
+		}
+		out := flow{local: ms.Local}
+		for ai, af := range argFlows {
+			mask := sinkAt(ms.Params, ai)
+			if mask == 0 {
+				continue
+			}
+			clean := clearFlow(af, sanitize)
+			addMaskedFlow(&out, clean, mask)
+		}
+		out = clearFlow(out, sanitize)
+		if !out.empty() {
+			emit(pi, out)
+		}
+	}
+}
+
+func flowsOfFunction(fn *ssa.Function, m map[ssa.Value]flow, mutations map[int]flow) *FuncSummary {
 	nResults := fn.Signature.Results().Len()
 	sum := newFuncSummary(len(fn.Params), nResults)
 	for _, b := range fn.Blocks {
@@ -174,14 +222,13 @@ func flowsOfReturn(fn *ssa.Function, m map[ssa.Value]flow) *FuncSummary {
 				if i >= nResults || !taintCarrier(fn.Signature.Results().At(i).Type()) {
 					continue
 				}
-				f := m[res]
-				sum.Results[i].Local |= f.local
-				for pi, mask := range f.params {
-					if pi < sum.Params {
-						sum.Results[i].Params[pi] |= mask
-					}
-				}
+				addResultSummary(&sum.Results[i], m[res], sum.Params)
 			}
+		}
+	}
+	for pi, f := range mutations {
+		if pi >= 0 && pi < len(sum.Mutations) {
+			addResultSummary(&sum.Mutations[pi], f, sum.Params)
 		}
 	}
 	for i := range sum.Results {
@@ -191,5 +238,20 @@ func flowsOfReturn(fn *ssa.Function, m map[ssa.Value]flow) *FuncSummary {
 			r.Params = make([]Sink, sum.Params)
 		}
 	}
+	for i := range sum.Mutations {
+		r := &sum.Mutations[i]
+		if r.Params == nil && sum.Params > 0 {
+			r.Params = make([]Sink, sum.Params)
+		}
+	}
 	return sum
+}
+
+func addResultSummary(dst *ResultSummary, f flow, nParams int) {
+	dst.Local |= f.local
+	for pi, mask := range f.params {
+		if pi >= 0 && pi < nParams {
+			dst.Params[pi] |= mask
+		}
+	}
 }

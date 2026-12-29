@@ -244,9 +244,10 @@ func redirectAnchored(prefix string) bool {
 // allocSafe reports whether every value stored into an allocation is safe.
 // Variadic calls pack arguments into a synthetic array allocation, so this is
 // what lets a guard on an argument flow through filepath.Join("/srv", name).
-func allocSafe(alloc *ssa.Alloc, safe func(ssa.Value) bool) bool {
+func allocSafe(alloc *ssa.Alloc, safe, tainted func(ssa.Value) bool) bool {
 	seen := make(map[ssa.Value]bool)
 	stores := 0
+	taintedStores := 0
 	var visit func(ssa.Value) bool
 	visit = func(v ssa.Value) bool {
 		if seen[v] {
@@ -264,6 +265,9 @@ func allocSafe(alloc *ssa.Alloc, safe func(ssa.Value) bool) bool {
 					continue
 				}
 				stores++
+				if tainted(r.Val) {
+					taintedStores++
+				}
 				if !safe(r.Val) {
 					return false
 				}
@@ -283,7 +287,10 @@ func allocSafe(alloc *ssa.Alloc, safe func(ssa.Value) bool) bool {
 		}
 		return true
 	}
-	return visit(alloc) && stores > 0
+	// An allocation that is tainted only through pointer writes, captured
+	// variables, or call mutations has no tainted store to explain that
+	// taint, so it cannot be cleared by checking its stores.
+	return visit(alloc) && stores > 0 && taintedStores > 0
 }
 
 // valueSafe reports whether taint reaching v for sink is neutralized at the
@@ -348,7 +355,7 @@ func (r *result) valueSafe(t sinkSet, sink Sink, v ssa.Value, guards []guard, se
 		}
 		return true
 	case *ssa.Alloc:
-		return allocSafe(x, safe)
+		return allocSafe(x, safe, func(y ssa.Value) bool { return t[y]&sink != 0 })
 	case *ssa.Call:
 		args := ExplicitArgs(&x.Call)
 		operands := make([]ssa.Value, 0, len(args)+1)
