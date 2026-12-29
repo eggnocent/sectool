@@ -393,7 +393,7 @@ func (e *engine) exportFacts() {
 			continue
 		}
 		exported[obj] = true
-		if sum := e.summaries[fn]; sum != nil {
+		if sum := e.summaries[fn]; summaryHasFlow(sum) {
 			e.pass.ExportObjectFact(obj, cloneSummary(sum))
 		}
 	}
@@ -508,20 +508,20 @@ func (e *engine) propagateCapturedWrites(fn *ssa.Function, m map[ssa.Value]flow,
 }
 
 func cloneSummary(sum *FuncSummary) *FuncSummary {
-	out := newFuncSummary(sum.Params, len(sum.Results))
-	for i, r := range sum.Results {
-		out.Results[i].Local = r.Local
+	out := newFuncSummary(sum.nParams, len(sum.results))
+	for i, r := range sum.results {
+		out.results[i].Local = r.Local
 		if len(r.Params) > 0 {
-			out.Results[i].Params = append([]Sink(nil), r.Params...)
+			out.results[i].Params = append([]Sink(nil), r.Params...)
 		}
 	}
-	for i, m := range sum.Mutations {
-		if i >= len(out.Mutations) {
+	for i, m := range sum.mutations {
+		if i >= len(out.mutations) {
 			break
 		}
-		out.Mutations[i].Local = m.Local
+		out.mutations[i].Local = m.Local
 		if len(m.Params) > 0 {
-			out.Mutations[i].Params = append([]Sink(nil), m.Params...)
+			out.mutations[i].Params = append([]Sink(nil), m.Params...)
 		}
 	}
 	return out
@@ -828,7 +828,7 @@ func propagateCallFlow(call ssa.Value, c *ssa.CallCommon, m map[ssa.Value]flow, 
 func (e *engine) callCandidates(fn *ssa.Function, c *ssa.CallCommon, m map[ssa.Value]flow) []candidate {
 	var candidates []candidate
 	addCand := func(sum *FuncSummary, sanitize Sink, values []ssa.Value) {
-		if sum == nil || len(values) != sum.Params {
+		if sum == nil || len(values) != sum.nParams {
 			return
 		}
 		args := make([]flow, len(values))
@@ -882,10 +882,10 @@ func (e *engine) applyCallSummaries(fn *ssa.Function, c *ssa.CallCommon, call *s
 	for _, cand := range candidates {
 		if call != nil {
 			emit := func(ri int, out flow) {
-				if ri >= len(cand.sum.Results) {
+				if ri >= len(cand.sum.results) {
 					return
 				}
-				if len(cand.sum.Results) == 1 {
+				if len(cand.sum.results) == 1 {
 					add(call, out)
 				} else {
 					markCallResultFlow(call, ri, out, add)

@@ -2,7 +2,10 @@
 
 This directory records a small precision evaluation of `sectool` on seven
 popular open-source Go repositories. It was first run on 2026-12-28 and
-re-run on 2026-12-29 with Go 1.24.4 (`GOTOOLCHAIN=local`).
+re-run on 2026-12-29 with Go 1.24.4 (`GOTOOLCHAIN=local`). After `sectool`'s
+build toolchain was upgraded to Go 1.27.0 (`golang.org/x/tools` v0.54.0), the
+same scan was repeated with Go 1.27.0 and produced identical results (6
+findings, all TP).
 
 The goal was to measure the false-positive rate of the rules on real code and
 to drive concrete improvements to the taint engine.

@@ -1,6 +1,9 @@
 package taint
 
 import (
+	"encoding/binary"
+	"fmt"
+
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -90,50 +93,175 @@ type ResultSummary struct {
 }
 
 // FuncSummary is the go/analysis object fact exported for exported functions
-// and methods. Results[i].Params[j] is the sink mask that flows from
+// and methods. results[i].Params[j] is the sink mask that flows from
 // parameter j to result i. Local taint is produced without any input.
-// Mutations[i] describes taint written through parameter i (when it is a
+// mutations[i] describes taint written through parameter i (when it is a
 // pointer, slice, map, or interface) back into the caller's value.
+//
+// The fields are unexported so gob sends only the constant-size GobEncoder
+// type descriptor; otherwise every fresh encoder/decoder in go/analysis's
+// fact sanity check would describe all nested struct and slice types.
 type FuncSummary struct {
-	Params    int             `json:"params"`
-	Results   []ResultSummary `json:"results,omitempty"`
-	Mutations []ResultSummary `json:"mutations,omitempty"`
+	nParams   int
+	results   []ResultSummary
+	mutations []ResultSummary
 }
 
 // AFact marks FuncSummary as an analysis fact.
 func (*FuncSummary) AFact() {}
 
-func newFuncSummary(nParams, nResults int) *FuncSummary {
-	sum := &FuncSummary{
-		Params:    nParams,
-		Results:   make([]ResultSummary, nResults),
-		Mutations: make([]ResultSummary, nParams),
-	}
-	for i := range sum.Results {
-		if nParams > 0 {
-			sum.Results[i].Params = make([]Sink, nParams)
+// GobEncode and GobDecode use a compact deterministic encoding instead of
+// gob's reflection-based struct codec. go/analysis serializes every inherited
+// fact during SanityCheck runs (used by analysistest), so avoiding repeated
+// type compilation keeps tests and fact-based analysis fast.
+func (s *FuncSummary) GobEncode() ([]byte, error) {
+	buf := binary.AppendUvarint(nil, uint64(s.nParams))
+	buf = appendResultSummaries(buf, s.results)
+	buf = appendResultSummaries(buf, s.mutations)
+	return buf, nil
+}
+
+func appendResultSummaries(buf []byte, summaries []ResultSummary) []byte {
+	buf = binary.AppendUvarint(buf, uint64(len(summaries)))
+	for _, sum := range summaries {
+		buf = append(buf, byte(sum.Local))
+		buf = binary.AppendUvarint(buf, uint64(len(sum.Params)))
+		for _, p := range sum.Params {
+			buf = append(buf, byte(p))
 		}
 	}
-	for i := range sum.Mutations {
+	return buf
+}
+
+func (s *FuncSummary) GobDecode(data []byte) error {
+	params, rest, err := readUvarint(data)
+	if err != nil {
+		return err
+	}
+	results, rest, err := readResultSummaries(rest)
+	if err != nil {
+		return err
+	}
+	mutations, rest, err := readResultSummaries(rest)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 0 {
+		return fmt.Errorf("taint: trailing bytes in FuncSummary")
+	}
+	*s = FuncSummary{
+		nParams:   int(params),
+		results:   results,
+		mutations: mutations,
+	}
+	return nil
+}
+
+func readResultSummaries(data []byte) ([]ResultSummary, []byte, error) {
+	n, rest, err := readUvarint(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if n > uint64(len(rest)) {
+		return nil, nil, fmt.Errorf("taint: invalid result summary count %d", n)
+	}
+	out := make([]ResultSummary, n)
+	for i := range out {
+		if len(rest) == 0 {
+			return nil, nil, fmt.Errorf("taint: truncated ResultSummary")
+		}
+		out[i].Local = Sink(rest[0])
+		rest = rest[1:]
+		m, next, err := readUvarint(rest)
+		if err != nil {
+			return nil, nil, err
+		}
+		rest = next
+		if m > uint64(len(rest)) {
+			return nil, nil, fmt.Errorf("taint: invalid parameter summary count %d", m)
+		}
+		if m > 0 {
+			out[i].Params = make([]Sink, m)
+			for j := range out[i].Params {
+				out[i].Params[j] = Sink(rest[j])
+			}
+			rest = rest[m:]
+		}
+	}
+	return out, rest, nil
+}
+
+func readUvarint(data []byte) (uint64, []byte, error) {
+	v, n := binary.Uvarint(data)
+	if n <= 0 {
+		return 0, nil, fmt.Errorf("taint: invalid uvarint in FuncSummary")
+	}
+	return v, data[n:], nil
+}
+
+func newFuncSummary(nParams, nResults int) *FuncSummary {
+	sum := &FuncSummary{
+		nParams:   nParams,
+		results:   make([]ResultSummary, nResults),
+		mutations: make([]ResultSummary, nParams),
+	}
+	for i := range sum.results {
 		if nParams > 0 {
-			sum.Mutations[i].Params = make([]Sink, nParams)
+			sum.results[i].Params = make([]Sink, nParams)
+		}
+	}
+	for i := range sum.mutations {
+		if nParams > 0 {
+			sum.mutations[i].Params = make([]Sink, nParams)
 		}
 	}
 	return sum
 }
 
-func summaryEqual(a, b *FuncSummary) bool {
-	if a.Params != b.Params || len(a.Results) != len(b.Results) ||
-		len(a.Mutations) != len(b.Mutations) {
+// summaryHasFlow reports whether a summary carries any taint flow. Importing a
+// missing fact yields the same empty summary as a zero-valued fact, so zero
+// summaries are omitted to keep the exported fact set small and serialization
+// fast.
+func summaryHasFlow(sum *FuncSummary) bool {
+	if sum == nil {
 		return false
 	}
-	for i := range a.Results {
-		if !resultSummaryEqual(a.Results[i], b.Results[i], a.Params) {
+	hasFlow := func(s ResultSummary) bool {
+		if s.Local != 0 {
+			return true
+		}
+		for _, p := range s.Params {
+			if p != 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range sum.results {
+		if hasFlow(s) {
+			return true
+		}
+	}
+	for _, s := range sum.mutations {
+		if hasFlow(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func summaryEqual(a, b *FuncSummary) bool {
+	if a.nParams != b.nParams || len(a.results) != len(b.results) ||
+		len(a.mutations) != len(b.mutations) {
+		return false
+	}
+	for i := range a.results {
+		if !resultSummaryEqual(a.results[i], b.results[i], a.nParams) {
 			return false
 		}
 	}
-	for i := range a.Mutations {
-		if !resultSummaryEqual(a.Mutations[i], b.Mutations[i], a.Params) {
+	for i := range a.mutations {
+		if !resultSummaryEqual(a.mutations[i], b.mutations[i], a.nParams) {
 			return false
 		}
 	}
@@ -162,10 +290,10 @@ func sinkAt(m []Sink, i int) Sink {
 // applySummary instantiates sum with concrete argument flows and emits each
 // tainted result. Function-level sanitizers clear both arguments and results.
 func applySummary(sum *FuncSummary, argFlows []flow, sanitize Sink, emit func(result int, f flow)) {
-	if sum == nil || len(argFlows) != sum.Params {
+	if sum == nil || len(argFlows) != sum.nParams {
 		return
 	}
-	for ri, rs := range sum.Results {
+	for ri, rs := range sum.results {
 		out := flow{local: rs.Local}
 		for pi, pf := range argFlows {
 			mask := sinkAt(rs.Params, pi)
@@ -186,10 +314,10 @@ func applySummary(sum *FuncSummary, argFlows []flow, sanitize Sink, emit func(re
 // concrete argument flows. emit receives the parameter index and the flow
 // written into that parameter by the callee.
 func applyMutationSummary(sum *FuncSummary, argFlows []flow, sanitize Sink, emit func(param int, f flow)) {
-	if sum == nil || len(argFlows) != sum.Params || len(sum.Mutations) == 0 {
+	if sum == nil || len(argFlows) != sum.nParams || len(sum.mutations) == 0 {
 		return
 	}
-	for pi, ms := range sum.Mutations {
+	for pi, ms := range sum.mutations {
 		if pi >= len(argFlows) {
 			continue
 		}
@@ -222,26 +350,26 @@ func flowsOfFunction(fn *ssa.Function, m map[ssa.Value]flow, mutations map[int]f
 				if i >= nResults || !taintCarrier(fn.Signature.Results().At(i).Type()) {
 					continue
 				}
-				addResultSummary(&sum.Results[i], m[res], sum.Params)
+				addResultSummary(&sum.results[i], m[res], sum.nParams)
 			}
 		}
 	}
 	for pi, f := range mutations {
-		if pi >= 0 && pi < len(sum.Mutations) {
-			addResultSummary(&sum.Mutations[pi], f, sum.Params)
+		if pi >= 0 && pi < len(sum.mutations) {
+			addResultSummary(&sum.mutations[pi], f, sum.nParams)
 		}
 	}
-	for i := range sum.Results {
-		r := &sum.Results[i]
+	for i := range sum.results {
+		r := &sum.results[i]
 		// Always allocate Params so callers can index it without bounds checks.
-		if r.Params == nil && sum.Params > 0 {
-			r.Params = make([]Sink, sum.Params)
+		if r.Params == nil && sum.nParams > 0 {
+			r.Params = make([]Sink, sum.nParams)
 		}
 	}
-	for i := range sum.Mutations {
-		r := &sum.Mutations[i]
-		if r.Params == nil && sum.Params > 0 {
-			r.Params = make([]Sink, sum.Params)
+	for i := range sum.mutations {
+		r := &sum.mutations[i]
+		if r.Params == nil && sum.nParams > 0 {
+			r.Params = make([]Sink, sum.nParams)
 		}
 	}
 	return sum

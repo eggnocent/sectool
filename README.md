@@ -281,15 +281,12 @@ hash that ignores line-number shifts. A typical workflow step:
 
 ## GitHub Action and pre-commit
 
-The repository root contains a composite GitHub Action. The job needs Go set
-up first:
+The repository root contains a composite GitHub Action. It builds `sectool`
+with Go 1.27, so no separate Go setup step is required:
 
 ```yaml
 steps:
   - uses: actions/checkout@v4
-  - uses: actions/setup-go@v5
-    with:
-      go-version-file: go.mod
   - uses: eggnocent/sectool@main
     with:
       args: -test=false ./...   # default; the action fails if findings remain
@@ -307,12 +304,14 @@ repos:
 ```
 
 The hook runs `sectool -test=false ./...` from the repository root and requires
-the Go toolchain to be installed.
+Go 1.27+ to be installed.
 
 ## Development
 
-Requires Go 1.24+. (`golang.org/x/tools` is pinned to v0.42.0 so the module
-builds with the installed Go toolchain; bump it when the toolchain is updated.)
+Requires Go 1.27+ to build and run `sectool`; the Go 1.27 toolchain is needed
+to parse modules and syntax introduced in Go 1.26/1.27 (`new(expr)`, generic
+methods, `encoding/json/v2`). `golang.org/x/tools` is pinned to v0.54.0; bump
+it together with the toolchain.
 
 ```bash
 go mod tidy
